@@ -46,6 +46,7 @@ const WORKSPACE_NAV: NavItem[] = [
 
 const MANAGEMENT_NAV: NavItem[] = [
   { href: "/dashboard/employees", label: "Employees", icon: Users, roles: ["SUPER_ADMIN", "ADMIN"] },
+  { href: "/dashboard/login-activity", label: "Login Activity", icon: ShieldCheck, roles: ["SUPER_ADMIN", "ADMIN"] },
   { href: "/dashboard/clients", label: "Clients", icon: Building2, roles: ["SUPER_ADMIN", "ADMIN"] },
   { href: "/dashboard/reports", label: "Reports", icon: FileBarChart, roles: ["SUPER_ADMIN", "ADMIN"] },
 ];

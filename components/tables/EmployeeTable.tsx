@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useSetUserActive, useDeleteUser } from "@/hooks/useEmployees";
-import { formatDate } from "@/lib/utils";
+import { formatDate, formatDateTime } from "@/lib/utils";
 import { toast } from "sonner";
 import { MessageCircle, Trash2, UserCheck, UserX, Eye } from "lucide-react";
 import { EditContactDialog } from "@/components/modals/EditContactDialog";
@@ -111,19 +111,24 @@ export function EmployeeTable({
                 <span className="text-muted-foreground block text-[10px] uppercase font-medium">Joined</span>
                 <span className="text-muted-foreground">{u.joiningDate ? formatDate(u.joiningDate) : "—"}</span>
               </div>
+              <div>
+                <span className="text-muted-foreground block text-[10px] uppercase font-medium">Last Login</span>
+                <span className="text-muted-foreground truncate block">{u.lastLoginAt ? formatDateTime(u.lastLoginAt) : "Never"}</span>
+              </div>
             </div>
 
             {canManage && (
-              <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1">
-                <Link href={`/dashboard/employees/${u._id}`} className="flex-1 min-w-[100px]">
-                  <Button variant="outline" size="sm" className="w-full text-xs h-9">
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                <Link href={`/dashboard/employees/${u._id}`} className="flex-1 min-w-[110px]">
+                  <Button variant="outline" size="sm" className="w-full text-xs h-11 min-h-[44px]">
                     <Eye className="h-3.5 w-3.5 mr-1" /> View & Edit
                   </Button>
                 </Link>
                 <Button
                   variant="outline"
                   size="sm"
-                  className="text-xs h-9 px-2.5"
+                  className="text-xs h-11 min-h-[44px] px-3"
+                  aria-label={`Update availability for ${u.name}`}
                   onClick={() => onUpdateAvailability(u)}
                 >
                   Availability
@@ -131,23 +136,28 @@ export function EmployeeTable({
                 <Button
                   variant="ghost"
                   size="icon"
-                  className="h-9 w-9"
+                  className="h-11 w-11 min-h-[44px] min-w-[44px]"
                   title={u.isActive ? "Deactivate" : "Activate"}
-                  onClick={() =>
-                    toast.promise(setActive.mutateAsync({ id: u._id, isActive: !u.isActive }), {
-                      loading: "Updating...",
-                      success: `User ${u.isActive ? "deactivated" : "activated"}`,
-                      error: "Failed to update user",
-                    })
-                  }
+                  aria-label={u.isActive ? `Deactivate ${u.name}` : `Activate ${u.name}`}
+                  onClick={() => {
+                    const action = u.isActive ? "deactivate" : "activate";
+                    if (confirm(`Are you sure you want to ${action} ${u.name}?`)) {
+                      toast.promise(setActive.mutateAsync({ id: u._id, isActive: !u.isActive }), {
+                        loading: "Updating...",
+                        success: `User ${u.isActive ? "deactivated" : "activated"}`,
+                        error: "Failed to update user",
+                      });
+                    }
+                  }}
                 >
                   {u.isActive ? <UserX className="h-4 w-4 text-warning" /> : <UserCheck className="h-4 w-4 text-success" />}
                 </Button>
                 <Button
                   variant="ghost"
                   size="icon"
-                  className="h-9 w-9"
+                  className="h-11 w-11 min-h-[44px] min-w-[44px]"
                   title="WhatsApp number"
+                  aria-label={`WhatsApp contact for ${u.name}`}
                   onClick={() => setContactUser(u)}
                 >
                   <MessageCircle className="h-4 w-4 text-primary" />
@@ -155,8 +165,9 @@ export function EmployeeTable({
                 <Button
                   variant="ghost"
                   size="icon"
-                  className="h-9 w-9 text-destructive hover:text-destructive"
+                  className="h-11 w-11 min-h-[44px] min-w-[44px] text-destructive hover:text-destructive"
                   title="Delete"
+                  aria-label={`Delete ${u.name}`}
                   onClick={() => {
                     if (confirm(`Delete ${u.name}? This cannot be undone.`)) {
                       toast.promise(deleteUser.mutateAsync(u._id), {
@@ -185,6 +196,7 @@ export function EmployeeTable({
           <TableHead>Designation</TableHead>
           <TableHead>Role</TableHead>
           <TableHead>Joined</TableHead>
+          <TableHead>Last Login</TableHead>
           <TableHead>Status</TableHead>
           <TableHead>Availability</TableHead>
           {canManage && <TableHead className="text-right">Actions</TableHead>}
@@ -215,6 +227,7 @@ export function EmployeeTable({
               <Badge variant="secondary">{u.role.replace("_", " ")}</Badge>
             </TableCell>
             <TableCell>{u.joiningDate ? formatDate(u.joiningDate) : "—"}</TableCell>
+            <TableCell className="text-xs text-muted-foreground whitespace-nowrap">{u.lastLoginAt ? formatDateTime(u.lastLoginAt) : "Never"}</TableCell>
             <TableCell>
               <Badge variant={u.isActive ? "success" : "destructive"}>{u.isActive ? "Active" : "Inactive"}</Badge>
             </TableCell>

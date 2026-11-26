@@ -98,6 +98,9 @@ export const PERMISSIONS = {
   // now; Super Admin retains oversight (can view every log) via
   // getWorkLogVisibleRoles-style scoping, same as work logs.
   MANAGE_EQUIPMENT: ["SUPER_ADMIN", "ADMIN"],
+
+  // Employee Login Activity Monitoring
+  VIEW_LOGIN_ACTIVITY: ["SUPER_ADMIN", "ADMIN"],
   // Super Admin can also log a checkout directly (e.g. from the Shoots
   // calendar), on top of Employees/Admins doing so from the shoots page.
   CREATE_SHOOT_LOG: ["EMPLOYEE", "ADMIN", "SUPER_ADMIN"],

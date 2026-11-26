@@ -51,6 +51,7 @@ export interface IUser {
   leaveReason?: string;
   phone?: string;
   whatsappOptIn: boolean;
+  lastLoginAt?: Date | string;
 }
 
 export interface SafeUser {
@@ -66,6 +67,26 @@ export interface SafeUser {
   joiningDate?: string;
   isActive: boolean;
   availabilityStatus: "ACTIVE" | "ON_LEAVE" | "INACTIVE";
+  lastLoginAt?: Date | string;
+}
+
+export interface ILoginActivity {
+  _id: string;
+  user: string;
+  userName: string;
+  userEmail: string;
+  userRole: UserRole;
+  employeeId?: string;
+  department?: string;
+  loginAt: string | Date;
+  ipAddress: string;
+  userAgent: string;
+  browser: string;
+  os: string;
+  device: "desktop" | "mobile" | "tablet" | "unknown";
+  status: "SUCCESS";
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface ITaskTimelineEntry {

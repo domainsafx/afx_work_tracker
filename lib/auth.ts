@@ -49,4 +49,33 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       },
     }),
   ],
+  events: {
+    async signIn({ user }) {
+      if (!user?.id) return;
+      try {
+        let ipAddress = "Unknown";
+        let userAgent = "Unknown";
+        try {
+          const { headers } = await import("next/headers");
+          const headerStore = await headers();
+          ipAddress =
+            headerStore.get("cf-connecting-ip") ||
+            headerStore.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+            headerStore.get("x-real-ip") ||
+            "Unknown";
+          userAgent = headerStore.get("user-agent") || "Unknown";
+        } catch {
+          // Headers not available in this context
+        }
+        const { recordLoginActivity } = await import("@/services/loginActivityService");
+        await recordLoginActivity({
+          userId: user.id,
+          ipAddress,
+          userAgent,
+        });
+      } catch (err) {
+        console.error("[Auth] Error recording login activity:", err);
+      }
+    },
+  },
 });

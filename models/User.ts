@@ -139,6 +139,11 @@ const UserSchema = new Schema(
       type: Boolean,
       default: true,
     },
+
+    lastLoginAt: {
+      type: Date,
+      default: null,
+    },
   },
   {
     timestamps: true,
