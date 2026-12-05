@@ -66,6 +66,11 @@ const UserSchema = new Schema(
       type: Date,
     },
 
+    endDate: {
+      type: Date,
+      default: null,
+    },
+
     isActive: {
       type: Boolean,
       default: true,

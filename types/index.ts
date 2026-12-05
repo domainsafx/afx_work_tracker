@@ -36,6 +36,7 @@ export interface IUser {
   department?: string;
   designation?: string;
   joiningDate?: string;
+  endDate?: string;
   isActive: boolean;
   createdAt: string;
   updatedAt: string;
@@ -65,6 +66,7 @@ export interface SafeUser {
   department?: string;
   designation?: string;
   joiningDate?: string;
+  endDate?: string;
   isActive: boolean;
   availabilityStatus: "ACTIVE" | "ON_LEAVE" | "INACTIVE";
   lastLoginAt?: Date | string;
@@ -200,8 +202,13 @@ export interface INotification {
   | "LEAVE_REVIEWED"
   | "LEAVE_WITHDRAWN"
   | "HOLIDAY_ADDED"
+  | "AUTO_LEAVE_MARKED"
+  | "WORKLOG_CORRECTION_SUBMITTED"
+  | "WORKLOG_CORRECTION_APPROVED"
+  | "WORKLOG_CORRECTION_REJECTED"
   | "GENERAL";
   relatedTask?: string;
+  dedupeKey?: string;
   isRead: boolean;
   createdAt: string;
 }
@@ -463,4 +470,100 @@ export interface DashboardStats {
   delayedTasks: number;
   issueTasks: number;
   upcomingDeadlines: number;
+}
+
+export interface IWorkLogActivityItem {
+  title: string;
+  description?: string;
+  task?: string;
+  status?: "WORKING" | "COMPLETED" | "DELAYED" | "ON_HOLD";
+  durationMinutes?: number;
+}
+
+export type AttendanceStatus = "PRESENT" | "LEAVE";
+export type AttendanceSource =
+  | "WORKLOG_SUBMISSION"
+  | "AUTO_WORKLOG_MISSING"
+  | "APPROVED_LEAVE_REQUEST"
+  | "CORRECTION_APPROVAL";
+
+export interface IAttendance {
+  _id: string;
+  employee: string;
+  employeeName: string;
+  employeeCode?: string;
+  department?: string;
+  date: string;
+  dateKey: string;
+  status: AttendanceStatus;
+  source: AttendanceSource;
+  workLog?: string | null;
+  leaveRequest?: string | null;
+  correctionRequest?: string | null;
+  approvedBy?: string | null;
+  approvedByName?: string;
+  markedAt: string;
+  notes?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface IAttendanceAuditLog {
+  _id: string;
+  attendance?: string | null;
+  employee: string;
+  employeeName: string;
+  date: string;
+  dateKey: string;
+  actor?: string | null;
+  actorName: string;
+  actorRole: "SYSTEM" | "SUPER_ADMIN" | "ADMIN" | "EMPLOYEE";
+  action:
+    | "AUTO_MARKED_LEAVE"
+    | "WORKLOG_PRESENT"
+    | "LEAVE_APPROVED"
+    | "CORRECTION_APPROVED"
+    | "CORRECTION_REJECTED";
+  source: string;
+  previousStatus: string;
+  newStatus: string;
+  reason: string;
+  correctionRequest?: string | null;
+  workLog?: string | null;
+  occurredAt: string;
+}
+
+export type CorrectionRequestStatus = "PENDING" | "APPROVED" | "REJECTED" | "CANCELLED";
+
+export interface IWorkLogCorrectionRequest {
+  _id: string;
+  employee: string;
+  employeeName: string;
+  employeeCode?: string;
+  employeeRole: UserRole;
+  department?: string;
+  date: string;
+  dateKey: string;
+  reason: string;
+  workPerformed: string;
+  tasks?: string[];
+  taskReferenceText?: string;
+  activities?: IWorkLogActivityItem[];
+  attachment?: {
+    key?: string;
+    url?: string;
+    filename?: string;
+    contentType?: string;
+    size?: number;
+  };
+  attendanceStatusAtRequest: string;
+  status: CorrectionRequestStatus;
+  submittedAt: string;
+  reviewedBy?: string | null;
+  reviewedByName?: string;
+  reviewedAt?: string | null;
+  reviewRemarks?: string;
+  createdWorkLog?: string | null;
+  createdAt: string;
+  updatedAt: string;
 }

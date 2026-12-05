@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { workLogService } from "@/services/workLogServices";
 import { workLogCalendarQuerySchema } from "@/lib/validations";
+import { getISTDateParts } from "@/lib/timezone";
 
 /**
  * GET /api/work-logs/calendar?year=2026&month=7&employeeId=<optional>
@@ -24,10 +25,11 @@ export async function GET(req: NextRequest) {
   }
 
   const { searchParams } = new URL(req.url);
+  const istNow = getISTDateParts();
 
   const parsed = workLogCalendarQuerySchema.safeParse({
-    year: searchParams.get("year") ?? new Date().getFullYear(),
-    month: searchParams.get("month") ?? new Date().getMonth() + 1,
+    year: searchParams.get("year") ?? istNow.year,
+    month: searchParams.get("month") ?? istNow.month,
     employeeId: searchParams.get("employeeId") ?? undefined,
   });
 

@@ -301,9 +301,16 @@ export const transferReviewSchema = z.object({
   status: z.enum(["APPROVED", "REJECTED"]),
 });
 
+export const workLogActivitySchema = z.object({
+  title: z.string().trim().min(1, "Activity title is required").max(300),
+  description: z.string().trim().max(1500).optional().or(z.literal("")),
+  task: z.string().optional().or(z.literal("")),
+  status: z.enum(["WORKING", "COMPLETED", "DELAYED", "ON_HOLD"]).default("COMPLETED"),
+  durationMinutes: z.coerce.number().int().min(0).max(1440).optional(),
+});
+
 export const createWorkLogSchema = z.object({
-  // Which calendar day this log belongs to. Optional - defaults to "today"
-  // server-side. Sent as an ISO date string, e.g. "2026-07-14".
+  // Must resolve to today's IST date in normal submission flow.
   date: z
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}$/, "Date must be in YYYY-MM-DD format")
@@ -312,8 +319,13 @@ export const createWorkLogSchema = z.object({
   summary: z
     .string()
     .trim()
-    .min(1, "Please provide a work summary")
-    .max(3000),
+    .max(3000)
+    .optional()
+    .or(z.literal("")),
+
+  activities: z.array(workLogActivitySchema).optional(),
+
+  tasks: z.array(z.string()).optional(),
 
   blockers: z
     .string()
@@ -326,6 +338,49 @@ export const createWorkLogSchema = z.object({
     .max(1000)
     .optional()
     .or(z.literal("")),
+}).superRefine((data, ctx) => {
+  const hasSummary = Boolean(data.summary?.trim());
+  const hasActivities = Boolean(data.activities && data.activities.length > 0);
+  if (!hasSummary && !hasActivities) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["summary"],
+      message: "Please provide a work summary or at least one activity",
+    });
+  }
+});
+
+export const createCorrectionRequestSchema = z.object({
+  date: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "Date must be in YYYY-MM-DD format"),
+  reason: z
+    .string()
+    .trim()
+    .min(5, "Please explain why the worklog was missed (at least 5 characters)")
+    .max(1500),
+  workPerformed: z
+    .string()
+    .trim()
+    .min(5, "Please describe the work performed (at least 5 characters)")
+    .max(3000),
+  tasks: z.array(z.string()).optional(),
+  taskReferenceText: z.string().trim().max(500).optional().or(z.literal("")),
+  activities: z.array(workLogActivitySchema).optional(),
+  attachment: z
+    .object({
+      key: z.string().trim().optional(),
+      url: z.string().trim().max(2000).optional(),
+      filename: z.string().trim().max(300).optional(),
+      contentType: z.string().trim().max(200).optional(),
+      size: z.number().optional(),
+    })
+    .optional(),
+});
+
+export const reviewCorrectionRequestSchema = z.object({
+  status: z.enum(["APPROVED", "REJECTED"]),
+  reviewRemarks: z.string().trim().max(1000).optional().or(z.literal("")),
 });
 
 export const workLogCalendarQuerySchema = z.object({
@@ -379,6 +434,8 @@ export type CreateMeetingInput = z.infer<typeof createMeetingSchema>;
 export type StartDirectCallInput = z.infer<typeof startDirectCallSchema>;
 
 export type CreateWorkLogInput = z.infer<typeof createWorkLogSchema>;
+export type CreateCorrectionRequestInput = z.infer<typeof createCorrectionRequestSchema>;
+export type ReviewCorrectionRequestInput = z.infer<typeof reviewCorrectionRequestSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
 export type ForgotPasswordInput = z.infer<typeof forgotPasswordSchema>;
 export type VerifyOtpInput = z.infer<typeof verifyOtpSchema>;

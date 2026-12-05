@@ -4,6 +4,7 @@ import { useSession } from "next-auth/react";
 import WorkLogForm from "@/components/forms/WorkLogForm";
 import WorkLogCalendar from "@/components/dashboard/WorkLogCalendar";
 import TeamWorkLogCalendars from "@/components/dashboard/TeamWorkLogCalendars";
+import { CorrectionRequestsPanel } from "@/components/work-log/CorrectionRequestsPanel";
 import { ClipboardList } from "lucide-react";
 
 export default function WorkLogPage() {
@@ -26,13 +27,13 @@ export default function WorkLogPage() {
 
           <div>
             <h1 className="text-lg sm:text-xl font-bold">
-              {isSuperAdmin ? "Employee Work Logs" : "Daily Work Log"}
+              {isSuperAdmin ? "Employee Work Logs & Attendance" : "Daily Work Log"}
             </h1>
 
             <p className="mt-0.5 sm:mt-1 text-xs sm:text-sm text-muted-foreground">
               {isSuperAdmin
-                ? "View and monitor work logs submitted by employees."
-                : "Record today's completed work, blockers, and additional notes."}
+                ? "Monitor recent employee work logs and review missed-worklog correction requests (IST)."
+                : "Record today's completed tasks and activities in IST, or request corrections for past missed days."}
             </p>
           </div>
         </div>
@@ -46,11 +47,11 @@ export default function WorkLogPage() {
               <div className="rounded-2xl border bg-card shadow-sm">
                 <div className="border-b px-4 py-3.5 sm:px-6 sm:py-5">
                   <h2 className="text-base sm:text-lg font-semibold">
-                    Submit Today's Work
+                    Submit Today&apos;s Work (IST)
                   </h2>
 
                   <p className="text-xs sm:text-sm text-muted-foreground">
-                    Fill in your daily work summary before ending your workday.
+                    Add all activities and tasks worked on today before the IST day closes.
                   </p>
                 </div>
 
@@ -62,16 +63,18 @@ export default function WorkLogPage() {
 
             <div className="space-y-4 sm:space-y-6">
               <div className="rounded-2xl border bg-card p-4 sm:p-6 shadow-sm">
-                <h3 className="text-sm sm:text-base font-semibold">Submission Guidelines</h3>
+                <h3 className="text-sm sm:text-base font-semibold">Submission Guidelines (IST)</h3>
 
                 <ul className="mt-3 sm:mt-4 space-y-2.5 sm:space-y-3 text-xs sm:text-sm text-muted-foreground">
-                  <li>• Summarize the work completed today.</li>
-                  <li>• Mention any blockers if applicable.</li>
-                  <li>• Add additional notes if required.</li>
-                  <li>• Submit one work log per day.</li>
+                  <li>• One worklog is recorded per working IST calendar day.</li>
+                  <li>• Add multiple tasks and activities inside today&apos;s worklog.</li>
                   <li>
-                    • You can go back and edit an earlier day's log for up to
-                    5 days.
+                    • Missing a working day&apos;s worklog automatically marks Leave after
+                    the IST day closes.
+                  </li>
+                  <li>
+                    • To correct a missed past worklog, submit a Correction Request for
+                    admin review.
                   </li>
                 </ul>
               </div>
@@ -80,20 +83,28 @@ export default function WorkLogPage() {
                 <h3 className="text-sm sm:text-base font-semibold">Privacy</h3>
 
                 <p className="mt-2.5 sm:mt-3 text-xs sm:text-sm text-muted-foreground">
-                  Only you and your reporting Admin/Super Admin can see your
+                  Only you and authorized Admin/Super Admin reviewers can view your
                   work log. Other employees never see your entries.
                 </p>
               </div>
             </div>
           </div>
 
-          {/* My Work Log Calendar */}
+          {/* My Work Log Calendar (IST) */}
           <WorkLogCalendar employeeName={name ?? "My"} />
+
+          {/* My Worklog Correction Requests */}
+          <CorrectionRequestsPanel mode="employee" />
         </>
       )}
 
-      {/* Admin & Super Admin can browse employee calendars */}
-      {(isAdmin || isSuperAdmin) && <TeamWorkLogCalendars />}
+      {/* Admin & Super Admin Team Views */}
+      {(isAdmin || isSuperAdmin) && (
+        <div className="space-y-6">
+          <TeamWorkLogCalendars />
+          <CorrectionRequestsPanel mode="admin" defaultStatus="PENDING" />
+        </div>
+      )}
     </div>
   );
 }

@@ -2,6 +2,7 @@ import { connectDB } from "@/lib/db";
 import User from "@/models/User";
 import LoginActivity from "@/models/LoginActivity";
 import { parseUserAgent } from "@/lib/userAgent";
+import { getISTDayBoundsInUTC } from "@/lib/timezone";
 import type { UserRole, ILoginActivity } from "@/types";
 
 export interface RecordLoginParams {
@@ -149,15 +150,13 @@ export async function getLoginSummary(filters: LoginSummaryFilters) {
     User.countDocuments(userQuery),
   ]);
 
-  // Date filter for activity counts
+  // IST Date filter for activity counts
   const dateMatch: any = {};
   if (startDate) {
-    dateMatch.$gte = new Date(startDate);
+    dateMatch.$gte = getISTDayBoundsInUTC(startDate).startUtc;
   }
   if (endDate) {
-    const end = new Date(endDate);
-    end.setHours(23, 59, 59, 999);
-    dateMatch.$lte = end;
+    dateMatch.$lte = getISTDayBoundsInUTC(endDate).endUtcInclusive;
   }
   const hasDateFilter = startDate || endDate;
 
@@ -288,12 +287,10 @@ export async function getLoginHistory(filters: LoginHistoryFilters) {
   if (startDate || endDate) {
     query.loginAt = {};
     if (startDate) {
-      query.loginAt.$gte = new Date(startDate);
+      query.loginAt.$gte = getISTDayBoundsInUTC(startDate).startUtc;
     }
     if (endDate) {
-      const end = new Date(endDate);
-      end.setHours(23, 59, 59, 999);
-      query.loginAt.$lte = end;
+      query.loginAt.$lte = getISTDayBoundsInUTC(endDate).endUtcInclusive;
     }
   }
 

@@ -101,6 +101,12 @@ export const PERMISSIONS = {
 
   // Employee Login Activity Monitoring
   VIEW_LOGIN_ACTIVITY: ["SUPER_ADMIN", "ADMIN"],
+
+  // Attendance & WorkLog Correction Workflows
+  VIEW_ATTENDANCE: ["SUPER_ADMIN", "ADMIN"],
+  VIEW_CORRECTION_REQUESTS: ["SUPER_ADMIN", "ADMIN"],
+  REVIEW_CORRECTION_REQUEST: ["SUPER_ADMIN", "ADMIN"],
+  SUBMIT_CORRECTION_REQUEST: ["EMPLOYEE", "ADMIN"],
   // Super Admin can also log a checkout directly (e.g. from the Shoots
   // calendar), on top of Employees/Admins doing so from the shoots page.
   CREATE_SHOOT_LOG: ["EMPLOYEE", "ADMIN", "SUPER_ADMIN"],
@@ -146,6 +152,26 @@ export function isAdminLike(role: UserRole | undefined): boolean {
  */
 export function canMonitorChats(role: UserRole | undefined): boolean {
   return role === "SUPER_ADMIN" || role === "ADMIN";
+}
+
+/**
+ * Correction request approval scoping:
+ *  - No one can ever approve/reject their own request.
+ *  - SUPER_ADMIN -> can review any EMPLOYEE or ADMIN request (excluding self).
+ *  - ADMIN       -> can review only EMPLOYEE requests (excluding self or other ADMINs).
+ *  - EMPLOYEE    -> cannot review any requests.
+ */
+export function canReviewCorrectionOf(
+  viewerRole: UserRole | undefined,
+  viewerId: string,
+  targetEmployeeId: string,
+  targetEmployeeRole: UserRole
+): boolean {
+  if (!viewerRole) return false;
+  if (viewerId === targetEmployeeId) return false;
+  if (viewerRole === "SUPER_ADMIN") return true;
+  if (viewerRole === "ADMIN") return targetEmployeeRole === "EMPLOYEE";
+  return false;
 }
 
 export function canMonitorAllChats(role: UserRole | undefined): boolean {

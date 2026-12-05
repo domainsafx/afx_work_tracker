@@ -1,5 +1,6 @@
 import { type ClassValue, clsx } from "clsx";
 import { twMerge } from "tailwind-merge";
+import { APP_TIMEZONE } from "@/lib/timezone";
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -13,7 +14,7 @@ export function formatDate(
     day: "2-digit",
     month: "short",
     year: "numeric",
-    timeZone: "UTC",
+    timeZone: APP_TIMEZONE,
     ...options,
   }).format(new Date(date));
 }
@@ -28,7 +29,8 @@ export function formatDateTime(
     year: "numeric",
     hour: "2-digit",
     minute: "2-digit",
-    timeZone: "UTC",
+    hour12: true,
+    timeZone: APP_TIMEZONE,
     ...options,
   }).format(new Date(date));
 }

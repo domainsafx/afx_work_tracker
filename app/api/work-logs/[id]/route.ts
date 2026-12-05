@@ -73,6 +73,8 @@ export async function PATCH(
 
     const updated = await workLogService.update(id, {
       summary: input.summary,
+      activities: input.activities,
+      tasks: input.tasks,
       blockers: input.blockers,
       notes: input.notes,
     });

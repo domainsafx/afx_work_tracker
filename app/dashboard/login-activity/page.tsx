@@ -442,7 +442,7 @@ export default function LoginActivityPage() {
                               <Clock className="h-3 w-3 text-muted-foreground shrink-0" />
                               <span className="font-medium text-foreground">
                                 {item.latestLogin
-                                  ? formatDateTime(item.latestLogin.loginAt)
+                                  ? `${formatDateTime(item.latestLogin.loginAt)} IST`
                                   : "Never logged in"}
                               </span>
                             </div>
@@ -484,7 +484,7 @@ export default function LoginActivityPage() {
                         <TableRow>
                           <TableHead>Employee</TableHead>
                           <TableHead>Department</TableHead>
-                          <TableHead>Latest Login (UTC / Local)</TableHead>
+                          <TableHead>Latest Login (IST)</TableHead>
                           <TableHead>Device & OS</TableHead>
                           <TableHead>Browser / IP</TableHead>
                           <TableHead className="text-center">Total Logins</TableHead>
@@ -521,7 +521,7 @@ export default function LoginActivityPage() {
                               {item.latestLogin ? (
                                 <div className="space-y-0.5">
                                   <div className="text-sm font-medium text-foreground">
-                                    {formatDateTime(item.latestLogin.loginAt)}
+                                    {formatDateTime(item.latestLogin.loginAt)} IST
                                   </div>
                                   <div className="flex items-center gap-1 text-[11px] text-success">
                                     <CheckCircle2 className="h-3 w-3" />
@@ -683,7 +683,7 @@ export default function LoginActivityPage() {
                         <div className="text-xs text-muted-foreground border-y border-border/60 py-2 space-y-1">
                           <div className="flex items-center gap-1.5 text-foreground font-medium">
                             <Clock className="h-3 w-3 text-muted-foreground" />
-                            <span>{formatDateTime(act.loginAt)}</span>
+                            <span>{formatDateTime(act.loginAt)} IST</span>
                           </div>
                           <div className="flex items-center gap-2 pt-0.5">
                             {getDeviceIcon(act.device)}
@@ -704,7 +704,7 @@ export default function LoginActivityPage() {
                         <TableRow>
                           <TableHead>Employee</TableHead>
                           <TableHead>Role / Department</TableHead>
-                          <TableHead>Login Timestamp</TableHead>
+                          <TableHead>Login Timestamp (IST)</TableHead>
                           <TableHead>Device & OS</TableHead>
                           <TableHead>Browser</TableHead>
                           <TableHead>IP Address</TableHead>
@@ -739,7 +739,7 @@ export default function LoginActivityPage() {
 
                             <TableCell>
                               <div className="text-sm font-medium text-foreground">
-                                {formatDateTime(act.loginAt)}
+                                {formatDateTime(act.loginAt)} IST
                               </div>
                             </TableCell>
 
@@ -858,7 +858,7 @@ export default function LoginActivityPage() {
                       </div>
                       <div>
                         <div className="font-semibold text-foreground text-sm">
-                          {formatDateTime(entry.loginAt)}
+                          {formatDateTime(entry.loginAt)} IST
                         </div>
                         <div className="text-muted-foreground text-[11px]">
                           {entry.os} • {entry.browser}

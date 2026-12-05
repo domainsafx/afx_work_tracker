@@ -32,6 +32,7 @@ import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import WorkLogCalendar from "@/components/dashboard/WorkLogCalendar";
+import { RecentWorkLogsPanel } from "@/components/work-log/RecentWorkLogsPanel";
 import { formatDate } from "@/lib/utils";
 
 /**
@@ -69,7 +70,10 @@ export default function TeamWorkLogCalendars() {
 
   return (
     <div className="space-y-6">
-      {/* Selector Card */}
+      {/* Automatic Employee-wise Recent Worklogs (No member selection required) */}
+      <RecentWorkLogsPanel />
+
+      {/* Optional Individual Deep-Dive Selector */}
       <div className="rounded-2xl border bg-card p-4 sm:p-6 shadow-sm">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-3">
@@ -77,9 +81,9 @@ export default function TeamWorkLogCalendars() {
               <Users className="h-5 w-5 text-primary" />
             </div>
             <div>
-              <h3 className="font-semibold text-base sm:text-lg">Team Work Logs &amp; Activity</h3>
+              <h3 className="font-semibold text-base sm:text-lg">Inspect Specific Team Member</h3>
               <p className="text-xs sm:text-sm text-muted-foreground">
-                Select an employee to view their full profile, assigned tasks, stats, and daily work logs.
+                Optionally pick an employee to view their full profile, assigned tasks, and monthly calendar.
               </p>
             </div>
           </div>

@@ -34,6 +34,15 @@ describe("System Reconciliation Service (PERF-01)", () => {
       return leavePromise as any;
     });
     vi.spyOn(reconciliationService, "reconcileOverdueTasks").mockResolvedValue(0 as any);
+    vi.spyOn(reconciliationService, "reconcileAutomaticAttendance").mockResolvedValue({
+      dateKey: "2026-12-04",
+      skipped: true,
+      evaluatedEmployees: 0,
+      markedLeaveCount: 0,
+      alreadyRecordedCount: 0,
+      approvedLeaveCount: 0,
+      presentWorklogCount: 0,
+    });
 
     // Trigger first job
     const job1 = reconciliationService.reconcileAll();

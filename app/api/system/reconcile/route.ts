@@ -26,7 +26,13 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const result = await reconciliationService.reconcileAll();
+    const body = await req.json().catch(() => ({}));
+    const targetDateKey =
+      typeof body?.targetDateKey === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.targetDateKey)
+        ? body.targetDateKey
+        : undefined;
+
+    const result = await reconciliationService.reconcileAll({ targetDateKey });
     return NextResponse.json({ success: true, ...result });
   } catch (error: any) {
     return NextResponse.json(

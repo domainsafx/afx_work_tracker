@@ -11,9 +11,26 @@ export const notificationService = {
     message: string;
     type: INotification["type"];
     relatedTask?: string;
+    dedupeKey?: string;
   }) {
     await connectDB();
-    const notification = await Notification.create(input);
+
+    if (input.dedupeKey) {
+      const existing = await Notification.findOne({ dedupeKey: input.dedupeKey }).lean();
+      if (existing) {
+        return existing;
+      }
+    }
+
+    let notification;
+    try {
+      notification = await Notification.create(input);
+    } catch (err: any) {
+      if (err?.code === 11000 && input.dedupeKey) {
+        return Notification.findOne({ dedupeKey: input.dedupeKey }).lean();
+      }
+      throw err;
+    }
 
     // Best-effort WhatsApp delivery, on top of the in-app notification.
     // Never lets a WhatsApp failure break the caller's flow (task

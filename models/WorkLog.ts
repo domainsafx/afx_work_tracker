@@ -6,11 +6,23 @@ export type WorkLogStatus =
   | "DELAYED"
   | "ON_HOLD";
 
+export type WorkLogSource = "MANUAL" | "CORRECTION_REQUEST";
+
+export interface IWorkLogActivity {
+  title: string;
+  description?: string;
+  task?: mongoose.Types.ObjectId | string;
+  status?: WorkLogStatus;
+  durationMinutes?: number;
+}
+
 export interface IWorkLog extends Document {
   employee: mongoose.Types.ObjectId;
   date: Date;
+  dateKey?: string;
 
   tasks: mongoose.Types.ObjectId[];
+  activities: IWorkLogActivity[];
 
   summary: string;
 
@@ -24,8 +36,41 @@ export interface IWorkLog extends Document {
 
   expectedCompletionDate?: Date;
 
+  source: WorkLogSource;
+  correctionRequest?: mongoose.Types.ObjectId | null;
+
   submittedAt: Date;
+  lastUpdatedAt: Date;
 }
+
+const WorkLogActivitySchema = new Schema<IWorkLogActivity>(
+  {
+    title: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+    description: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    task: {
+      type: Schema.Types.ObjectId,
+      ref: "Task",
+    },
+    status: {
+      type: String,
+      enum: ["WORKING", "COMPLETED", "DELAYED", "ON_HOLD"],
+      default: "COMPLETED",
+    },
+    durationMinutes: {
+      type: Number,
+      min: 0,
+    },
+  },
+  { _id: false }
+);
 
 const WorkLogSchema = new Schema<IWorkLog>(
   {
@@ -42,12 +87,24 @@ const WorkLogSchema = new Schema<IWorkLog>(
       index: true,
     },
 
+    /** Normalized IST calendar date string (YYYY-MM-DD) */
+    dateKey: {
+      type: String,
+      trim: true,
+      index: true,
+    },
+
     tasks: [
       {
         type: Schema.Types.ObjectId,
         ref: "Task",
       },
     ],
+
+    activities: {
+      type: [WorkLogActivitySchema],
+      default: [],
+    },
 
     summary: {
       type: String,
@@ -79,7 +136,24 @@ const WorkLogSchema = new Schema<IWorkLog>(
 
     expectedCompletionDate: Date,
 
+    source: {
+      type: String,
+      enum: ["MANUAL", "CORRECTION_REQUEST"],
+      default: "MANUAL",
+    },
+
+    correctionRequest: {
+      type: Schema.Types.ObjectId,
+      ref: "WorkLogCorrectionRequest",
+      default: null,
+    },
+
     submittedAt: {
+      type: Date,
+      default: Date.now,
+    },
+
+    lastUpdatedAt: {
       type: Date,
       default: Date.now,
     },
@@ -90,7 +164,7 @@ const WorkLogSchema = new Schema<IWorkLog>(
 );
 
 /**
- * One work log per employee per day
+ * One work log per employee per day (DB-level uniqueness)
  */
 WorkLogSchema.index(
   {
@@ -101,6 +175,19 @@ WorkLogSchema.index(
     unique: true,
   }
 );
+
+WorkLogSchema.index(
+  {
+    employee: 1,
+    dateKey: 1,
+  },
+  {
+    unique: true,
+    sparse: true,
+  }
+);
+
+WorkLogSchema.index({ lastUpdatedAt: -1 });
 
 export const WorkLog: Model<IWorkLog> =
   mongoose.models.WorkLog ||

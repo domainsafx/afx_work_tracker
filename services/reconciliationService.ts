@@ -2,11 +2,14 @@ import { connectDB } from "@/lib/db";
 import User from "@/models/User";
 import Task from "@/models/Task";
 import { withDistributedLock } from "@/lib/distributedLock";
+import { attendanceService, type AutoLeaveResult } from "@/services/attendanceService";
+import { getISTTodayDateKey, parseDateKeyToCanonicalDate } from "@/lib/timezone";
 
 interface ReconciliationResult {
   leaveActivated: number;
   leaveExpired: number;
   tasksDelayed: number;
+  attendance: AutoLeaveResult;
   durationMs: number;
   timestamp: string;
 }
@@ -15,14 +18,13 @@ let lastReconciledAt: Date | null = null;
 
 export const reconciliationService = {
   /**
-   * Idempotent reconciliation of approved employee leave windows.
-   * Promotes users into ON_LEAVE when today is within their approved window,
+   * Idempotent reconciliation of approved employee leave windows (IST calendar day).
+   * Promotes users into ON_LEAVE when today (IST) is within their approved window,
    * and demotes them back to ACTIVE once the window has passed.
    */
   async reconcileLeaveWindows(): Promise<{ activated: number; expired: number }> {
     await connectDB();
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const today = parseDateKeyToCanonicalDate(getISTTodayDateKey());
 
     const [activatedResult, expiredResult] = await Promise.all([
       User.updateMany(
@@ -57,21 +59,16 @@ export const reconciliationService = {
   },
 
   /**
-   * Idempotent reconciliation of overdue tasks.
-   * Identifies tasks whose deadline has passed that are not in terminal or already delayed state,
-   * updates status to DELAYED and records a timeline entry.
+   * Idempotent reconciliation of overdue tasks (IST calendar day).
    */
   async reconcileOverdueTasks(): Promise<number> {
     await connectDB();
 
-    const now = new Date();
-    const todayUTC = new Date(
-      Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())
-    );
+    const todayIST = parseDateKeyToCanonicalDate(getISTTodayDateKey());
 
     const result = await Task.updateMany(
       {
-        deadline: { $lt: todayUTC },
+        deadline: { $lt: todayIST },
         status: { $nin: ["COMPLETED", "DELAYED", "CANCELLED"] },
       },
       {
@@ -91,16 +88,28 @@ export const reconciliationService = {
   },
 
   /**
+   * Idempotent automatic leave marking for closed IST working days where active
+   * employees did not submit a worklog.
+   */
+  async reconcileAutomaticAttendance(options: {
+    targetDateKey?: string;
+    now?: Date;
+  } = {}): Promise<AutoLeaveResult> {
+    return attendanceService.markAutomaticLeaveForDate(options);
+  },
+
+  /**
    * Runs complete system reconciliation with distributed cross-instance concurrency locking.
    */
-  async reconcileAll(): Promise<ReconciliationResult> {
+  async reconcileAll(options: { targetDateKey?: string; now?: Date } = {}): Promise<ReconciliationResult> {
     return withDistributedLock(
       "system_reconciliation",
       async () => {
         const startTime = performance.now();
-        const [leaveStats, tasksDelayed] = await Promise.all([
+        const [leaveStats, tasksDelayed, attendanceStats] = await Promise.all([
           this.reconcileLeaveWindows(),
           this.reconcileOverdueTasks(),
+          this.reconcileAutomaticAttendance(options),
         ]);
 
         const durationMs = Math.round(performance.now() - startTime);
@@ -110,6 +119,7 @@ export const reconciliationService = {
           leaveActivated: leaveStats.activated,
           leaveExpired: leaveStats.expired,
           tasksDelayed,
+          attendance: attendanceStats,
           durationMs,
           timestamp: lastReconciledAt.toISOString(),
         };
