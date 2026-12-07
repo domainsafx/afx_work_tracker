@@ -151,7 +151,7 @@ export function AdminOverview({ role }: { role?: string }) {
       </div>
 
       {/* Super Admin Department-wise Attendance & Correction Statistics */}
-      {isSuperAdmin && deptStats.length > 0 && (
+      {/* {isSuperAdmin && deptStats.length > 0 && (
         <Card className="shadow-xs">
           <CardHeader className="pb-3">
             <div className="flex items-center gap-2">
@@ -217,7 +217,7 @@ export function AdminOverview({ role }: { role?: string }) {
             </div>
           </CardContent>
         </Card>
-      )}
+      )} */}
 
       {/* Automatic Employee-wise Recent Worklog (No member selection required) */}
       <RecentWorkLogsPanel compact />
