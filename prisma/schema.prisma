@@ -1,0 +1,1103 @@
+datasource db {
+  provider = "postgresql"
+}
+
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+// ==========================================
+// ENUMS
+// ==========================================
+
+enum UserRole {
+  SUPER_ADMIN
+  ADMIN
+  EMPLOYEE
+}
+
+enum AvailabilityStatus {
+  ACTIVE
+  ON_LEAVE
+  INACTIVE
+}
+
+enum AvailabilityType {
+  AVAILABLE
+  ON_LEAVE
+  WFH
+  HALF_DAY
+  INACTIVE
+}
+
+enum HolidayType {
+  PUBLIC
+  OPTIONAL
+}
+
+enum EquipmentCategory {
+  CAMERA
+  LENS
+  AUDIO
+  LIGHTING
+  GRIP
+  DRONE
+  STORAGE
+  OTHER
+}
+
+enum ShootLogStatus {
+  OUT
+  RETURNED
+}
+
+enum ReturnCondition {
+  OK
+  DAMAGED
+  MISSING
+}
+
+enum TaskPriority {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+enum TaskStatus {
+  PENDING
+  NOTICED
+  IN_PROGRESS
+  COMPLETED
+  ISSUE
+  DELAYED
+  CANCELLED
+}
+
+enum TaskStage {
+  CHECKLIST
+  WIP
+  WAITING_FOR_APPROVAL
+  CHANGES_TO_BE_MADE
+  SENT_TO_CLIENT
+  FINALIZED
+  CLOSED
+}
+
+enum DelayStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum TransferStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum WorkLogStatus {
+  WORKING
+  COMPLETED
+  DELAYED
+  ON_HOLD
+}
+
+enum LeaveStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  WITHDRAWN
+}
+
+enum ConversationType {
+  DIRECT
+  GROUP
+}
+
+enum CallType {
+  DIRECT
+  MEETING
+}
+
+enum CallMediaType {
+  AUDIO
+  VIDEO
+}
+
+enum CallStatus {
+  RINGING
+  ACTIVE
+  ENDED
+}
+
+enum CallParticipantStatus {
+  RINGING
+  JOINED
+  DECLINED
+  LEFT
+}
+
+enum SignalType {
+  OFFER
+  ANSWER
+  ICE_CANDIDATE
+}
+
+enum MeetingType {
+  IN_APP
+  EXTERNAL
+}
+
+enum MeetingStatus {
+  SCHEDULED
+  ONGOING
+  COMPLETED
+  CANCELLED
+}
+
+enum NotificationType {
+  TASK_ASSIGNED
+  DEADLINE_APPROACHING
+  TASK_COMPLETED
+  TASK_ISSUE
+  DELAY_SUBMITTED
+  DELAY_REVIEWED
+  MEETING_SCHEDULED
+  MEETING_CANCELLED
+  TASK_UPDATE_REQUESTED
+  TASK_UPDATE_REVIEWED
+  LEAVE_REQUESTED
+  LEAVE_REVIEWED
+  LEAVE_WITHDRAWN
+  HOLIDAY_ADDED
+  AUTO_LEAVE_MARKED
+  WORKLOG_CORRECTION_SUBMITTED
+  WORKLOG_CORRECTION_APPROVED
+  WORKLOG_CORRECTION_REJECTED
+  GENERAL
+}
+
+enum WorkLogSource {
+  MANUAL
+  CORRECTION_REQUEST
+}
+
+enum AttendanceStatus {
+  PRESENT
+  LEAVE
+}
+
+enum AttendanceSource {
+  WORKLOG_SUBMISSION
+  AUTO_WORKLOG_MISSING
+  APPROVED_LEAVE_REQUEST
+  CORRECTION_APPROVAL
+}
+
+enum AttendanceActorRole {
+  SYSTEM
+  SUPER_ADMIN
+  ADMIN
+  EMPLOYEE
+}
+
+enum AttendanceAuditAction {
+  AUTO_MARKED_LEAVE
+  WORKLOG_PRESENT
+  LEAVE_APPROVED
+  CORRECTION_APPROVED
+  CORRECTION_REJECTED
+}
+
+enum CorrectionRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum DeviceType {
+  desktop
+  mobile
+  tablet
+  unknown
+}
+
+enum LoginStatus {
+  SUCCESS
+}
+
+// ==========================================
+// MODELS
+// ==========================================
+
+/// Core user and employee identity model
+model User {
+  id                 String             @id @default(uuid()) @db.Uuid
+  name               String
+  firstName          String?
+  lastName           String?
+  employeeId         String?            @unique
+  email              String             @unique
+  passwordHash       String
+  role               UserRole           @default(EMPLOYEE)
+  department         String?
+  designation        String?
+  joiningDate        DateTime?
+  endDate            DateTime?
+  isActive           Boolean            @default(true)
+  availabilityStatus AvailabilityStatus @default(ACTIVE)
+  availability       AvailabilityType   @default(AVAILABLE)
+  leaveFrom          DateTime?
+  leaveTo            DateTime?
+  leaveReason        String?
+  phone              String?
+  whatsappOptIn      Boolean            @default(true)
+  lastLoginAt        DateTime?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  // Relationships
+  appSettingsAsLeaveApprover  AppSettings[]             @relation("LeaveApproverUser")
+  createdClients              Client[]                  @relation("ClientCreatedBy")
+  createdDeliveryEvents       DeliveryEvent[]           @relation("DeliveryEventCreatedBy")
+  createdEquipment            Equipment[]               @relation("EquipmentCreatedBy")
+  createdHolidays             Holiday[]                 @relation("HolidayCreatedBy")
+  assignedTasks               Task[]                    @relation("TaskAssignedTo")
+  createdTasks                Task[]                    @relation("TaskCreatedBy")
+  lastUpdatedTasks            Task[]                    @relation("TaskLastUpdatedBy")
+  taskTimelineEntries         TaskTimelineEntry[]       @relation("TimelineAuthor")
+  delayReviewedTasks          TaskDelaySubmission[]     @relation("DelayReviewedBy")
+  pendingUpdatesSubmitted     TaskPendingUpdate[]       @relation("PendingUpdateSubmittedBy")
+  pendingUpdatesReviewed      TaskPendingUpdate[]       @relation("PendingUpdateReviewedBy")
+  taskUpdates                 TaskUpdate[]              @relation("TaskUpdateUpdatedBy")
+  requestedTransfers          TransferRequest[]         @relation("TransferRequestedBy")
+  transferredToTransfers      TransferRequest[]         @relation("TransferToUser")
+  approvedTransfers           TransferRequest[]         @relation("TransferApprovedBy")
+  previousAssigneeTransfers   TransferRequest[]         @relation("TransferPreviousAssignee")
+  workLogs                    WorkLog[]                 @relation("WorkLogEmployee")
+  requestedLeaves             LeaveRequest[]            @relation("LeaveRequestedBy")
+  reviewedLeaves              LeaveRequest[]            @relation("LeaveReviewedBy")
+  withdrawnLeaves             LeaveRequest[]            @relation("LeaveWithdrawnBy")
+  shootLogs                   ShootLog[]                @relation("ShootLogTakenBy")
+  notifications               Notification[]            @relation("NotificationRecipient")
+  createdConversations        Conversation[]            @relation("ConversationCreatedBy")
+  conversationParticipations  ConversationParticipant[]
+  sentMessages                Message[]                 @relation("MessageSender")
+  messageReadReceipts         MessageReadReceipt[]
+  initiatedCalls              Call[]                    @relation("CallInitiator")
+  callParticipations          CallParticipant[]
+  sentSignals                 CallSignal[]              @relation("SignalFrom")
+  receivedSignals             CallSignal[]              @relation("SignalTo")
+  organizedMeetings           Meeting[]                  @relation("MeetingOrganizer")
+  meetingParticipations       MeetingParticipant[]
+  loginActivities             LoginActivity[]            @relation("UserLoginActivity")
+  attendances                 Attendance[]               @relation("AttendanceEmployee")
+  approvedAttendances         Attendance[]               @relation("AttendanceApprovedBy")
+  attendanceAuditLogs         AttendanceAuditLog[]       @relation("AttendanceAuditEmployee")
+  actedAttendanceAudits       AttendanceAuditLog[]       @relation("AttendanceAuditActor")
+  workLogCorrectionRequests   WorkLogCorrectionRequest[] @relation("CorrectionEmployee")
+  reviewedCorrections         WorkLogCorrectionRequest[] @relation("CorrectionReviewedBy")
+
+  @@index([role])
+  @@index([department])
+  @@index([isActive])
+  @@map("users")
+}
+
+/// Global application settings singleton
+model AppSettings {
+  id                String   @id @default(uuid()) @db.Uuid
+  key               String   @unique @default("global")
+  leaveApproverId   String?  @db.Uuid
+  leaveApprover     User?    @relation("LeaveApproverUser", fields: [leaveApproverId], references: [id])
+  leaveApproverName String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@map("app_settings")
+}
+
+/// Studio departments
+model Department {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @unique
+  description String?
+  createdAt   DateTime @default(now())
+
+  @@map("departments")
+}
+
+/// Studio holiday calendar
+model Holiday {
+  id            String      @id @default(uuid()) @db.Uuid
+  title         String
+  date          DateTime
+  description   String?
+  type          HolidayType @default(PUBLIC)
+  createdById   String      @db.Uuid
+  createdBy     User        @relation("HolidayCreatedBy", fields: [createdById], references: [id])
+  createdByName String
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  @@index([date])
+  @@map("holidays")
+}
+
+/// Distributed concurrency lock
+model SystemLock {
+  id          String   @id @default(uuid()) @db.Uuid
+  key         String   @unique
+  lockedBy    String
+  lockedAt    DateTime
+  lockedUntil DateTime
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([lockedUntil])
+  @@map("system_locks")
+}
+
+/// Time-limited password reset OTP credentials
+model PasswordResetOTP {
+  id             String   @id @default(uuid()) @db.Uuid
+  email          String
+  otpHash        String
+  attempts       Int      @default(0)
+  verified       Boolean  @default(false)
+  resetTokenHash String?
+  expiresAt      DateTime
+  createdAt      DateTime @default(now())
+
+  @@index([email])
+  @@index([expiresAt])
+  @@map("password_reset_otps")
+}
+
+/// Client CRM profiles and document references
+model Client {
+  id               String          @id @default(uuid()) @db.Uuid
+  name             String          @unique
+  description      String?
+  isActive         Boolean         @default(true)
+  deckLink         String?
+  deliverablesLink String?
+  contentLink      String?
+  mouLink          String?
+  createdById      String          @db.Uuid
+  createdBy        User            @relation("ClientCreatedBy", fields: [createdById], references: [id])
+  createdByName    String
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  deliveryEvents   DeliveryEvent[]
+
+  @@map("clients")
+}
+
+/// Delivery schedule calendar milestones
+model DeliveryEvent {
+  id            String   @id @default(uuid()) @db.Uuid
+  clientId      String   @db.Uuid
+  client        Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  title         String
+  date          DateTime
+  description   String?
+  createdById   String   @db.Uuid
+  createdBy     User     @relation("DeliveryEventCreatedBy", fields: [createdById], references: [id])
+  createdByName String
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([clientId])
+  @@index([date])
+  @@map("delivery_events")
+}
+
+/// Gear inventory and stock
+model Equipment {
+  id            String            @id @default(uuid()) @db.Uuid
+  name          String
+  category      EquipmentCategory @default(OTHER)
+  code          String?
+  notes         String?
+  totalQuantity Int               @default(1)
+  isActive      Boolean           @default(true)
+  createdById   String            @db.Uuid
+  createdBy     User              @relation("EquipmentCreatedBy", fields: [createdById], references: [id])
+  createdByName String
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+
+  shootLogItems ShootLogItem[]
+
+  @@index([category])
+  @@map("equipment")
+}
+
+/// Shoot equipment reservation log
+model ShootLog {
+  id            String         @id @default(uuid()) @db.Uuid
+  shootTitle    String
+  shootDate     DateTime
+  location      String?
+  takenById     String         @db.Uuid
+  takenBy       User           @relation("ShootLogTakenBy", fields: [takenById], references: [id])
+  takenByName   String
+  takenByRole   UserRole
+  status        ShootLogStatus @default(OUT)
+  checkedOutAt  DateTime       @default(now())
+  returnedAt    DateTime?
+  returnNote    String?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  items         ShootLogItem[]
+
+  @@index([takenById])
+  @@index([status])
+  @@map("shoot_logs")
+}
+
+/// Normalized shoot equipment item checkout
+model ShootLogItem {
+  id              String           @id @default(uuid()) @db.Uuid
+  shootLogId      String           @db.Uuid
+  shootLog        ShootLog         @relation(fields: [shootLogId], references: [id], onDelete: Cascade)
+  equipmentId     String           @db.Uuid
+  equipment       Equipment        @relation(fields: [equipmentId], references: [id], onDelete: Restrict)
+  equipmentName   String
+  category        EquipmentCategory @default(OTHER)
+  quantity        Int              @default(1)
+  takeNote        String?
+  returnCondition ReturnCondition?
+  returnNote      String?
+  createdAt       DateTime         @default(now())
+
+  @@index([shootLogId])
+  @@index([equipmentId])
+  @@map("shoot_log_items")
+}
+
+/// Core production task management
+model Task {
+  id                      String                @id @default(uuid()) @db.Uuid
+  title                   String
+  description             String
+  priority                TaskPriority          @default(MEDIUM)
+  department              String
+  assignedToId            String                @db.Uuid
+  assignedTo              User                  @relation("TaskAssignedTo", fields: [assignedToId], references: [id])
+  createdById             String                @db.Uuid
+  createdBy               User                  @relation("TaskCreatedBy", fields: [createdById], references: [id])
+  startDate               DateTime
+  deadline                DateTime
+  estimatedHours          Float?
+  status                  TaskStatus            @default(PENDING)
+  stage                   TaskStage             @default(CHECKLIST)
+  completionPercent       Float                 @default(0)
+  remarks                 String?
+  currentIssue            String?
+  stageLink               String?
+  stageLinks              String[]              @default([])
+  stageNote               String?
+  timeSpentMinutes        Int                   @default(0)
+  estimatedCompletionDate DateTime?
+  lastUpdatedById         String?               @db.Uuid
+  lastUpdatedBy           User?                 @relation("TaskLastUpdatedBy", fields: [lastUpdatedById], references: [id])
+  lastUpdatedAt           DateTime?
+  createdAt               DateTime              @default(now())
+  updatedAt               DateTime              @updatedAt
+
+  // Normalized child relations
+  delaySubmission         TaskDelaySubmission?
+  pendingUpdate           TaskPendingUpdate?
+  timeline                TaskTimelineEntry[]
+  updates                 TaskUpdate[]
+  transferRequests            TransferRequest[]
+  workLogTasks                WorkLogTask[]
+  workLogActivities           WorkLogActivity[]
+  workLogCorrectionTasks      WorkLogCorrectionTask[]
+  workLogCorrectionActivities WorkLogCorrectionActivity[]
+  notifications               Notification[]
+
+  @@index([assignedToId])
+  @@index([status])
+  @@index([stage])
+  @@index([deadline])
+  @@map("tasks")
+}
+
+/// Normalized task timeline event audit entry
+model TaskTimelineEntry {
+  id         String   @id @default(uuid()) @db.Uuid
+  taskId     String   @db.Uuid
+  task       Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  authorId   String?  @db.Uuid
+  author     User?    @relation("TimelineAuthor", fields: [authorId], references: [id], onDelete: SetNull)
+  authorName String
+  action     String
+  note       String?
+  timestamp  DateTime @default(now())
+
+  @@index([taskId, timestamp])
+  @@map("task_timeline_entries")
+}
+
+/// Normalized single active delay submission for a task
+model TaskDelaySubmission {
+  id                     String      @id @default(uuid()) @db.Uuid
+  taskId                 String      @unique @db.Uuid
+  task                   Task        @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  reason                 String
+  expectedCompletionDate DateTime
+  submittedAt            DateTime    @default(now())
+  status                 DelayStatus @default(PENDING)
+  reviewedById           String?     @db.Uuid
+  reviewedBy             User?       @relation("DelayReviewedBy", fields: [reviewedById], references: [id])
+  reviewedAt             DateTime?
+
+  @@map("task_delay_submissions")
+}
+
+/// Normalized single active pending update awaiting admin review
+model TaskPendingUpdate {
+  id                      String      @id @default(uuid()) @db.Uuid
+  taskId                  String      @unique @db.Uuid
+  task                    Task        @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  status                  TaskStatus?
+  progressPercent         Float?
+  workDone                String?
+  comment                 String?
+  issueDescription        String?
+  timeSpentMinutes        Int?
+  estimatedCompletionDate DateTime?
+  submittedById           String      @db.Uuid
+  submittedBy             User        @relation("PendingUpdateSubmittedBy", fields: [submittedById], references: [id])
+  submittedByName         String
+  submittedAt             DateTime    @default(now())
+  reviewStatus            DelayStatus @default(PENDING)
+  reviewedById            String?     @db.Uuid
+  reviewedBy              User?       @relation("PendingUpdateReviewedBy", fields: [reviewedById], references: [id])
+  reviewedByName          String?
+  reviewedAt              DateTime?
+
+  @@map("task_pending_updates")
+}
+
+/// Task progress submission history log
+model TaskUpdate {
+  id                      String    @id @default(uuid()) @db.Uuid
+  taskId                  String    @db.Uuid
+  task                    Task      @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  updatedById             String    @db.Uuid
+  updatedBy               User      @relation("TaskUpdateUpdatedBy", fields: [updatedById], references: [id])
+  status                  String?
+  progressPercent         Float?
+  workDone                String?
+  comment                 String?
+  issueDescription        String?
+  timeSpentMinutes        Int?
+  estimatedCompletionDate DateTime?
+  createdAt               DateTime  @default(now())
+
+  @@index([taskId])
+  @@index([createdAt])
+  @@map("task_updates")
+}
+
+/// Task reassignment workflow request
+model TransferRequest {
+  id                 String         @id @default(uuid()) @db.Uuid
+  taskId             String         @db.Uuid
+  task               Task           @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  requestedById      String         @db.Uuid
+  requestedBy        User           @relation("TransferRequestedBy", fields: [requestedById], references: [id])
+  requestedByName    String
+  requestedByRole    UserRole
+  transferToId       String         @db.Uuid
+  transferTo         User           @relation("TransferToUser", fields: [transferToId], references: [id])
+  transferToName     String
+  reason             String
+  requestedAt        DateTime       @default(now())
+  status             TransferStatus @default(PENDING)
+  approvedById       String?        @db.Uuid
+  approvedBy         User?          @relation("TransferApprovedBy", fields: [approvedById], references: [id])
+  approvedByName     String?
+  approvedDate       DateTime?
+  previousAssigneeId String         @db.Uuid
+  previousAssignee   User           @relation("TransferPreviousAssignee", fields: [previousAssigneeId], references: [id])
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+
+  @@index([taskId])
+  @@index([status])
+  @@map("transfer_requests")
+}
+
+/// Daily employee end-of-day work summary
+model WorkLog {
+  id                     String                    @id @default(uuid()) @db.Uuid
+  employeeId             String                    @db.Uuid
+  employee               User                      @relation("WorkLogEmployee", fields: [employeeId], references: [id], onDelete: Cascade)
+  date                   DateTime
+  dateKey                String?                   @db.VarChar(10)
+  summary                String
+  progress               Float                     @default(0)
+  status                 WorkLogStatus             @default(WORKING)
+  blockers               String?
+  notes                  String?
+  expectedCompletionDate DateTime?
+  source                 WorkLogSource             @default(MANUAL)
+  correctionRequestId    String?                   @unique @db.Uuid
+  correctionRequest      WorkLogCorrectionRequest? @relation("WorkLogFromCorrection", fields: [correctionRequestId], references: [id], onDelete: SetNull)
+  submittedAt            DateTime                  @default(now())
+  lastUpdatedAt          DateTime                  @default(now())
+  createdAt              DateTime                  @default(now())
+  updatedAt              DateTime                  @updatedAt
+
+  tasks                  WorkLogTask[]
+  activities             WorkLogActivity[]
+  attendances            Attendance[]
+  attendanceAuditLogs    AttendanceAuditLog[]
+  sourceCorrection       WorkLogCorrectionRequest? @relation("CorrectionCreatedWorkLog")
+
+  @@unique([employeeId, date])
+  @@unique([employeeId, dateKey])
+  @@index([employeeId])
+  @@index([date])
+  @@index([dateKey])
+  @@index([lastUpdatedAt(sort: Desc)])
+  @@map("work_logs")
+}
+
+/// Join table for WorkLog and Task many-to-many relationship
+model WorkLogTask {
+  workLogId String  @db.Uuid
+  workLog   WorkLog @relation(fields: [workLogId], references: [id], onDelete: Cascade)
+  taskId    String  @db.Uuid
+  task      Task    @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@id([workLogId, taskId])
+  @@index([workLogId])
+  @@index([taskId])
+  @@map("work_log_tasks")
+}
+
+/// Normalized daily worklog activity items
+model WorkLogActivity {
+  id              String        @id @default(uuid()) @db.Uuid
+  workLogId       String        @db.Uuid
+  workLog         WorkLog       @relation(fields: [workLogId], references: [id], onDelete: Cascade)
+  title           String
+  description     String        @default("")
+  taskId          String?       @db.Uuid
+  task            Task?         @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  status          WorkLogStatus @default(COMPLETED)
+  durationMinutes Int?
+  sortOrder       Int           @default(0)
+
+  @@index([workLogId])
+  @@index([taskId])
+  @@map("work_log_activities")
+}
+
+/// Leave request and approval tracking
+model LeaveRequest {
+  id               String      @id @default(uuid()) @db.Uuid
+  requestedById    String      @db.Uuid
+  requestedBy      User        @relation("LeaveRequestedBy", fields: [requestedById], references: [id])
+  requestedByName  String
+  requestedByRole  UserRole
+  department       String?
+  leaveFrom        DateTime
+  leaveTo          DateTime
+  reason           String
+  status           LeaveStatus @default(PENDING)
+  reviewedById     String?     @db.Uuid
+  reviewedBy       User?       @relation("LeaveReviewedBy", fields: [reviewedById], references: [id])
+  reviewedByName   String?
+  reviewedAt       DateTime?
+  reviewNote       String?
+  withdrawnById    String?     @db.Uuid
+  withdrawnBy      User?       @relation("LeaveWithdrawnBy", fields: [withdrawnById], references: [id])
+  withdrawnAt      DateTime?
+  withdrawalReason String?
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  attendances      Attendance[]
+
+  @@index([requestedById])
+  @@index([status])
+  @@index([leaveFrom])
+  @@index([leaveTo])
+  @@index([requestedById, createdAt])
+  @@map("leave_requests")
+}
+
+/// Chat conversation channels (Direct and Group)
+model Conversation {
+  id              String                    @id @default(uuid()) @db.Uuid
+  type            ConversationType          @default(DIRECT)
+  isGlobal        Boolean                   @default(false)
+  name            String?
+  createdById     String?                   @db.Uuid
+  createdBy       User?                     @relation("ConversationCreatedBy", fields: [createdById], references: [id])
+  lastMessageText String                    @default("")
+  lastMessageAt   DateTime?
+  lastMessageById String?                   @db.Uuid
+  createdAt       DateTime                  @default(now())
+  updatedAt       DateTime                  @updatedAt
+
+  participants    ConversationParticipant[]
+  messages        Message[]
+  calls           Call[]
+
+  @@index([updatedAt])
+  @@map("conversations")
+}
+
+/// Join table for Conversation participants
+model ConversationParticipant {
+  conversationId String       @db.Uuid
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  userId         String       @db.Uuid
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  joinedAt       DateTime     @default(now())
+
+  @@id([conversationId, userId])
+  @@index([conversationId])
+  @@index([userId])
+  @@map("conversation_participants")
+}
+
+/// Chat messages
+model Message {
+  id             String               @id @default(uuid()) @db.Uuid
+  conversationId String               @db.Uuid
+  conversation   Conversation         @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  senderId       String               @db.Uuid
+  sender         User                 @relation("MessageSender", fields: [senderId], references: [id])
+  content        String
+  createdAt      DateTime             @default(now())
+
+  readReceipts   MessageReadReceipt[]
+
+  @@index([conversationId, createdAt])
+  @@map("messages")
+}
+
+/// Join table for message read receipts
+model MessageReadReceipt {
+  messageId String   @db.Uuid
+  message   Message  @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  readAt    DateTime @default(now())
+
+  @@id([messageId, userId])
+  @@index([messageId])
+  @@index([userId])
+  @@map("message_read_receipts")
+}
+
+/// WebRTC call sessions
+model Call {
+  id             String            @id @default(uuid()) @db.Uuid
+  type           CallType
+  callType       CallMediaType     @default(VIDEO)
+  conversationId String?           @db.Uuid
+  conversation   Conversation?     @relation(fields: [conversationId], references: [id])
+  meetingId      String?           @db.Uuid
+  meeting        Meeting?          @relation(fields: [meetingId], references: [id])
+  initiatorId    String            @db.Uuid
+  initiator      User              @relation("CallInitiator", fields: [initiatorId], references: [id])
+  status         CallStatus        @default(RINGING)
+  startedAt      DateTime?
+  endedAt        DateTime?
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+
+  participants   CallParticipant[]
+  signals        CallSignal[]
+
+  @@index([status])
+  @@index([meetingId])
+  @@map("calls")
+}
+
+/// Join table for Call participants and status
+model CallParticipant {
+  callId   String                @db.Uuid
+  call     Call                  @relation(fields: [callId], references: [id], onDelete: Cascade)
+  userId   String                @db.Uuid
+  user     User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  status   CallParticipantStatus @default(RINGING)
+  joinedAt DateTime?
+  leftAt   DateTime?
+
+  @@id([callId, userId])
+  @@index([callId])
+  @@index([userId])
+  @@index([userId, status])
+  @@map("call_participants")
+}
+
+/// WebRTC signaling messages
+model CallSignal {
+  id        String     @id @default(uuid()) @db.Uuid
+  callId    String     @db.Uuid
+  call      Call       @relation(fields: [callId], references: [id], onDelete: Cascade)
+  fromId    String     @db.Uuid
+  from      User       @relation("SignalFrom", fields: [fromId], references: [id])
+  toId      String     @db.Uuid
+  to        User       @relation("SignalTo", fields: [toId], references: [id])
+  type      SignalType
+  payload   Json
+  createdAt DateTime   @default(now())
+
+  @@index([callId, toId, createdAt])
+  @@index([createdAt])
+  @@map("call_signals")
+}
+
+/// Video conferences and meetings
+model Meeting {
+  id              String               @id @default(uuid()) @db.Uuid
+  title           String
+  description     String?
+  organizerId     String               @db.Uuid
+  organizer       User                 @relation("MeetingOrganizer", fields: [organizerId], references: [id])
+  scheduledAt     DateTime
+  durationMinutes Int                  @default(30)
+  meetingType     MeetingType          @default(IN_APP)
+  callType        CallMediaType        @default(VIDEO)
+  externalLink    String?
+  status          MeetingStatus        @default(SCHEDULED)
+  createdAt       DateTime             @default(now())
+  updatedAt       DateTime             @updatedAt
+
+  calls           Call[]
+  participants    MeetingParticipant[]
+
+  @@index([organizerId, scheduledAt])
+  @@index([status])
+  @@map("meetings")
+}
+
+/// Join table for Meeting participants
+model MeetingParticipant {
+  meetingId String   @db.Uuid
+  meeting   Meeting  @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([meetingId, userId])
+  @@index([meetingId])
+  @@index([userId])
+  @@map("meeting_participants")
+}
+
+/// System and user notification alerts
+model Notification {
+  id            String           @id @default(uuid()) @db.Uuid
+  recipientId   String           @db.Uuid
+  recipient     User             @relation("NotificationRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+  title         String
+  message       String
+  type          NotificationType @default(GENERAL)
+  relatedTaskId String?          @db.Uuid
+  relatedTask   Task?            @relation(fields: [relatedTaskId], references: [id], onDelete: SetNull)
+  dedupeKey     String?          @unique
+  isRead        Boolean          @default(false)
+  createdAt     DateTime         @default(now())
+
+  @@index([recipientId])
+  @@index([recipientId, isRead])
+  @@map("notifications")
+}
+
+/// Employee authentication telemetry and access audit logs (retained on user removal)
+model LoginActivity {
+  id         String      @id @default(uuid()) @db.Uuid
+  userId     String?     @db.Uuid
+  user       User?       @relation("UserLoginActivity", fields: [userId], references: [id], onDelete: SetNull)
+  userName   String
+  userEmail  String
+  userRole   UserRole
+  employeeId String?
+  department String?
+  loginAt    DateTime    @default(now())
+  ipAddress  String      @default("Unknown")
+  userAgent  String      @default("Unknown")
+  browser    String      @default("Unknown")
+  os         String      @default("Unknown")
+  device     DeviceType  @default(unknown)
+  status     LoginStatus @default(SUCCESS)
+  createdAt  DateTime    @default(now())
+  updatedAt  DateTime    @updatedAt
+
+  @@index([userId, loginAt(sort: Desc)])
+  @@index([department, loginAt(sort: Desc)])
+  @@index([userRole, loginAt(sort: Desc)])
+  @@index([loginAt(sort: Desc)])
+  @@map("login_activities")
+}
+
+/// Authoritative daily employee attendance state in Asia/Kolkata (IST)
+model Attendance {
+  id                  String                    @id @default(uuid()) @db.Uuid
+  employeeId          String                    @db.Uuid
+  employee            User                      @relation("AttendanceEmployee", fields: [employeeId], references: [id], onDelete: Cascade)
+  employeeName        String
+  employeeCode        String?
+  department          String?
+  date                DateTime
+  dateKey             String                    @db.VarChar(10)
+  status              AttendanceStatus
+  source              AttendanceSource
+  workLogId           String?                   @db.Uuid
+  workLog             WorkLog?                  @relation(fields: [workLogId], references: [id], onDelete: SetNull)
+  leaveRequestId      String?                   @db.Uuid
+  leaveRequest        LeaveRequest?             @relation(fields: [leaveRequestId], references: [id], onDelete: SetNull)
+  correctionRequestId String?                   @db.Uuid
+  correctionRequest   WorkLogCorrectionRequest? @relation(fields: [correctionRequestId], references: [id], onDelete: SetNull)
+  approvedById        String?                   @db.Uuid
+  approvedBy          User?                     @relation("AttendanceApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+  approvedByName      String?
+  markedAt            DateTime                  @default(now())
+  notes               String?
+  createdAt           DateTime                  @default(now())
+  updatedAt           DateTime                  @updatedAt
+
+  auditLogs           AttendanceAuditLog[]
+
+  @@unique([employeeId, dateKey])
+  @@index([employeeId])
+  @@index([department])
+  @@index([date])
+  @@index([dateKey])
+  @@index([status])
+  @@index([source])
+  @@index([dateKey, status])
+  @@index([department, dateKey])
+  @@map("attendances")
+}
+
+/// Immutable attendance status transition and system marking audit history
+model AttendanceAuditLog {
+  id                  String                    @id @default(uuid()) @db.Uuid
+  attendanceId        String?                   @db.Uuid
+  attendance          Attendance?               @relation(fields: [attendanceId], references: [id], onDelete: SetNull)
+  employeeId          String                    @db.Uuid
+  employee            User                      @relation("AttendanceAuditEmployee", fields: [employeeId], references: [id], onDelete: Cascade)
+  employeeName        String
+  date                DateTime
+  dateKey             String                    @db.VarChar(10)
+  actorId             String?                   @db.Uuid
+  actor               User?                     @relation("AttendanceAuditActor", fields: [actorId], references: [id], onDelete: SetNull)
+  actorName           String
+  actorRole           AttendanceActorRole
+  action              AttendanceAuditAction
+  source              String
+  previousStatus      String
+  newStatus           String
+  reason              String
+  correctionRequestId String?                   @db.Uuid
+  correctionRequest   WorkLogCorrectionRequest? @relation(fields: [correctionRequestId], references: [id], onDelete: SetNull)
+  workLogId           String?                   @db.Uuid
+  workLog             WorkLog?                  @relation(fields: [workLogId], references: [id], onDelete: SetNull)
+  occurredAt          DateTime                  @default(now())
+  createdAt           DateTime                  @default(now())
+
+  @@index([attendanceId])
+  @@index([employeeId])
+  @@index([dateKey])
+  @@index([action])
+  @@index([employeeId, dateKey, occurredAt])
+  @@index([dateKey, action])
+  @@map("attendance_audit_logs")
+}
+
+/// Missed daily worklog correction request & admin approval workflow
+model WorkLogCorrectionRequest {
+  id                        String                      @id @default(uuid()) @db.Uuid
+  employeeId                String                      @db.Uuid
+  employee                  User                        @relation("CorrectionEmployee", fields: [employeeId], references: [id], onDelete: Cascade)
+  employeeName              String
+  employeeCode              String?
+  employeeRole              UserRole
+  department                String?
+  date                      DateTime
+  dateKey                   String                      @db.VarChar(10)
+  reason                    String
+  workPerformed             String
+  taskReferenceText         String?
+  attachmentKey             String?
+  attachmentUrl             String?
+  attachmentFilename        String?
+  attachmentContentType     String?
+  attachmentSize            Int?
+  attendanceStatusAtRequest String                      @default("LEAVE")
+  status                    CorrectionRequestStatus     @default(PENDING)
+  submittedAt               DateTime                    @default(now())
+  reviewedById              String?                     @db.Uuid
+  reviewedBy                User?                       @relation("CorrectionReviewedBy", fields: [reviewedById], references: [id], onDelete: SetNull)
+  reviewedByName            String?
+  reviewedAt                DateTime?
+  reviewRemarks             String?
+  createdWorkLogId          String?                     @unique @db.Uuid
+  createdWorkLog            WorkLog?                    @relation("CorrectionCreatedWorkLog", fields: [createdWorkLogId], references: [id], onDelete: SetNull)
+  createdAt                 DateTime                    @default(now())
+  updatedAt                 DateTime                    @updatedAt
+
+  tasks                     WorkLogCorrectionTask[]
+  activities                WorkLogCorrectionActivity[]
+  workLogOrigin             WorkLog?                    @relation("WorkLogFromCorrection")
+  attendances               Attendance[]
+  attendanceAuditLogs       AttendanceAuditLog[]
+
+  @@index([employeeId])
+  @@index([department])
+  @@index([date])
+  @@index([dateKey])
+  @@index([status])
+  @@index([status, submittedAt(sort: Desc)])
+  @@index([employeeId, submittedAt(sort: Desc)])
+  @@index([employeeId, dateKey])
+  @@map("work_log_correction_requests")
+}
+
+/// Join table for WorkLogCorrectionRequest and referenced Tasks
+model WorkLogCorrectionTask {
+  correctionRequestId String                   @db.Uuid
+  correctionRequest   WorkLogCorrectionRequest @relation(fields: [correctionRequestId], references: [id], onDelete: Cascade)
+  taskId              String                   @db.Uuid
+  task                Task                     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@id([correctionRequestId, taskId])
+  @@index([correctionRequestId])
+  @@index([taskId])
+  @@map("work_log_correction_tasks")
+}
+
+/// Normalized activities proposed inside a worklog correction request
+model WorkLogCorrectionActivity {
+  id                  String                   @id @default(uuid()) @db.Uuid
+  correctionRequestId String                   @db.Uuid
+  correctionRequest   WorkLogCorrectionRequest @relation(fields: [correctionRequestId], references: [id], onDelete: Cascade)
+  title               String
+  description         String                   @default("")
+  taskId              String?                  @db.Uuid
+  task                Task?                    @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  status              WorkLogStatus            @default(COMPLETED)
+  durationMinutes     Int?
+  sortOrder           Int                      @default(0)
+
+  @@index([correctionRequestId])
+  @@index([taskId])
+  @@map("work_log_correction_activities")
+}
