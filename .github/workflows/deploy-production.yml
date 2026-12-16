@@ -1,0 +1,192 @@
+
+name: Deploy Production (Hostinger)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: production-hostinger-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify, Test & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Validate deployment shell script
+        run: bash -n deploy/production-deploy.sh
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Validate Prisma schema & generate client
+        run: |
+          npx prisma validate
+          npx prisma generate
+
+      - name: Run ESLint
+        run: npm run lint
+
+      - name: Run TypeScript typecheck
+        run: npx tsc --noEmit
+
+      - name: Run test suite
+        run: npm test
+
+      - name: Verify Next.js production build
+        run: npm run build
+
+  deploy:
+    name: Deploy to Hostinger VPS
+    needs: verify
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout verified commit
+        uses: actions/checkout@v4
+
+      - name: Validate deployment secrets
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST_KEY: ${{ secrets.VPS_HOST_KEY }}
+        run: |
+          set -euo pipefail
+
+          test -n "$VPS_HOST" || { echo "Missing VPS_HOST" >&2; exit 1; }
+          test -n "$VPS_USER" || { echo "Missing VPS_USER" >&2; exit 1; }
+          test -n "$VPS_SSH_KEY" || { echo "Missing VPS_SSH_KEY" >&2; exit 1; }
+          test -n "$VPS_HOST_KEY" || { echo "Missing VPS_HOST_KEY" >&2; exit 1; }
+
+          PORT="${VPS_PORT:-22}"
+          if ! [[ "$PORT" =~ ^[0-9]+$ ]] || (( PORT < 1 || PORT > 65535 )); then
+            echo "Invalid VPS_PORT: must be between 1 and 65535." >&2
+            exit 1
+          fi
+
+      - name: Configure SSH client with pinned host key
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST_KEY: ${{ secrets.VPS_HOST_KEY }}
+        run: |
+          set -euo pipefail
+          set +x
+
+          PORT="${VPS_PORT:-22}"
+
+          mkdir -p "$HOME/.ssh"
+          chmod 700 "$HOME/.ssh"
+
+          printf '%s\n' "$VPS_SSH_KEY" > "$HOME/.ssh/id_deploy"
+          chmod 600 "$HOME/.ssh/id_deploy"
+
+          printf '%s\n' "$VPS_HOST_KEY" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/known_hosts"
+
+          if [[ "$PORT" == "22" ]]; then
+            HOST_KEY_NAME="$VPS_HOST"
+          else
+            HOST_KEY_NAME="[$VPS_HOST]:$PORT"
+          fi
+
+          ssh-keygen -F "$HOST_KEY_NAME" -f "$HOME/.ssh/known_hosts" >/dev/null || {
+            echo "VPS_HOST_KEY does not contain an entry for $HOST_KEY_NAME" >&2
+            exit 1
+          }
+
+      - name: Transfer source to unique VPS staging directory
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          COMMIT_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+
+          PORT="${VPS_PORT:-22}"
+          STAGING_DIR="/opt/avanflix-work-tracker/staging/${COMMIT_SHA}-${RUN_ID}-${RUN_ATTEMPT}"
+
+          SSH_OPTS=(
+            -i "$HOME/.ssh/id_deploy"
+            -p "$PORT"
+            -o BatchMode=yes
+            -o IdentitiesOnly=yes
+            -o StrictHostKeyChecking=yes
+            -o "UserKnownHostsFile=$HOME/.ssh/known_hosts"
+            -o ConnectTimeout=15
+          )
+
+          ssh "${SSH_OPTS[@]}" "${VPS_USER}@${VPS_HOST}" \
+            "mkdir -p '${STAGING_DIR}'"
+
+          rsync -az --delete \
+            --exclude='.git/' \
+            --exclude='node_modules/' \
+            --exclude='.next/' \
+            --exclude='generated/' \
+            --exclude='.env*' \
+            --exclude='*.pem' \
+            --exclude='*.key' \
+            --exclude='*.p12' \
+            --exclude='*.pfx' \
+            --exclude='test-results/' \
+            --exclude='playwright-report/' \
+            --exclude='blob-report/' \
+            --exclude='.vscode/' \
+            -e "ssh -i $HOME/.ssh/id_deploy -p $PORT -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts -o ConnectTimeout=15" \
+            ./ "${VPS_USER}@${VPS_HOST}:${STAGING_DIR}/"
+
+      - name: Run production deployment script
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          COMMIT_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+
+          PORT="${VPS_PORT:-22}"
+          STAGING_DIR="/opt/avanflix-work-tracker/staging/${COMMIT_SHA}-${RUN_ID}-${RUN_ATTEMPT}"
+
+          ssh \
+            -i "$HOME/.ssh/id_deploy" \
+            -p "$PORT" \
+            -o BatchMode=yes \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o "UserKnownHostsFile=$HOME/.ssh/known_hosts" \
+            -o ConnectTimeout=15 \
+            "${VPS_USER}@${VPS_HOST}" \
+            "bash '${STAGING_DIR}/deploy/production-deploy.sh' '${COMMIT_SHA}' '${STAGING_DIR}'"
+
+      - name: Clean up ephemeral SSH files
+        if: always()
+        run: |
+          rm -f "$HOME/.ssh/id_deploy" "$HOME/.ssh/known_hosts"
