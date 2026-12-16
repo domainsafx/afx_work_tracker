@@ -41,6 +41,31 @@ REQUIRED_DEPLOY_FILES=(
   "deploy/production-deploy.sh"
 )
 
+# Load NVM for non-interactive SSH deployment sessions.
+export NVM_DIR="${HOME}/.nvm"
+
+if [[ ! -s "${NVM_DIR}/nvm.sh" ]]; then
+  echo "[deploy ERROR] NVM is not installed for ${USER}."
+  exit 1
+fi
+
+source "${NVM_DIR}/nvm.sh"
+
+if ! command -v node >/dev/null 2>&1; then
+  echo "[deploy ERROR] Node.js is unavailable after loading NVM."
+  exit 1
+fi
+
+if ! command -v npm >/dev/null 2>&1; then
+  echo "[deploy ERROR] npm is unavailable after loading NVM."
+  exit 1
+fi
+
+if ! command -v pm2 >/dev/null 2>&1; then
+  echo "[deploy ERROR] PM2 is unavailable after loading NVM."
+  exit 1
+fi
+
 log() {
   printf '[deploy %s] %s\n' "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" "$*"
 }
