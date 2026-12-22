@@ -11,6 +11,9 @@
     "test:e2e": "playwright test",
     "test:overflow": "tsx scripts/verify-all-viewports.ts",
     "test:watch": "vitest",
+    "worker:password-reset": "tsx scripts/password-reset-outbox-worker.ts",
+    "worker:password-reset:health": "tsx scripts/check-password-reset-outbox-worker.ts",
+    "maintenance:password-reset-outbox-retention": "tsx scripts/prune-password-reset-outbox.ts",
     "seed:super-admin": "tsx scripts/seed-super-admin.ts",
     "postinstall": "prisma generate"
   },

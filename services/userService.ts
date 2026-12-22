@@ -1,7 +1,8 @@
 import bcrypt from "bcryptjs";
-import { connectDB } from "@/lib/db";
-import User from "@/models/User";
+import { prisma } from "@/lib/prisma";
+import { isValidUuid, serializeUser, withMongoId } from "@/lib/prisma-helpers";
 import type { UserRole } from "@/types";
+import { reconciliationService } from "./reconciliationService";
 
 export interface UserQueryOptions {
   search?: string;
@@ -14,34 +15,27 @@ export interface UserQueryOptions {
 }
 
 /**
- * Generates the next employee ID.
- * Example:
- * EMP-0001
- * EMP-0002
- * EMP-0003
+ * Generates the next employee ID (e.g. EMP-0001).
  */
 async function getNextEmployeeId() {
-  const users = await User.find({}, { employeeId: 1 }).lean();
+  const users = await prisma.user.findMany({
+    where: { employeeId: { not: null } },
+    select: { employeeId: true },
+  });
 
   let max = 0;
 
   for (const user of users) {
     if (!user.employeeId) continue;
 
-    const number = parseInt(
-      user.employeeId.replace("EMP-", ""),
-      10
-    );
-
-    if (!isNaN(number) && number > max) {
+    const number = parseInt(user.employeeId.replace("EMP-", ""), 10);
+    if (!Number.isNaN(number) && number > max) {
       max = number;
     }
   }
 
   return `EMP-${String(max + 1).padStart(4, "0")}`;
 }
-
-import { reconciliationService } from "./reconciliationService";
 
 /**
  * Reconciles leave windows via the reconciliation service.
@@ -52,14 +46,12 @@ async function reconcileLeaveWindows() {
 }
 
 /**
- * Repository-style data access layer for Users.
+ * Repository-style data access layer for Users using Prisma 7.
  */
 export const userService = {
   reconcileLeaveWindows,
 
   async list(options: UserQueryOptions = {}) {
-    await connectDB();
-
     const {
       search,
       department,
@@ -70,56 +62,58 @@ export const userService = {
       limit = 20,
     } = options;
 
-    const filter: Record<string, unknown> = {};
+    const where: any = {};
 
-    if (department) filter.department = department;
-    if (role) filter.role = Array.isArray(role) ? { $in: role } : role;
-    if (typeof isActive === "boolean") filter.isActive = isActive;
-    if (availabilityStatus) {
-      filter.availabilityStatus = availabilityStatus;
-    }
+    if (department) where.department = department;
+    if (role) where.role = Array.isArray(role) ? { in: role } : role;
+    if (typeof isActive === "boolean") where.isActive = isActive;
+    if (availabilityStatus) where.availabilityStatus = availabilityStatus;
 
-    if (search) {
-      filter.$or = [
-        { name: { $regex: search, $options: "i" } },
-        { firstName: { $regex: search, $options: "i" } },
-        { lastName: { $regex: search, $options: "i" } },
-        { email: { $regex: search, $options: "i" } },
-        { department: { $regex: search, $options: "i" } },
-        { employeeId: { $regex: search, $options: "i" } },
+    if (search && search.trim()) {
+      const s = search.trim();
+      where.OR = [
+        { name: { contains: s, mode: "insensitive" } },
+        { firstName: { contains: s, mode: "insensitive" } },
+        { lastName: { contains: s, mode: "insensitive" } },
+        { email: { contains: s, mode: "insensitive" } },
+        { department: { contains: s, mode: "insensitive" } },
+        { employeeId: { contains: s, mode: "insensitive" } },
       ];
     }
 
-    const skip = (page - 1) * limit;
+    const safePage = Math.max(1, page);
+    const safeLimit = Math.max(1, limit);
+    const skip = (safePage - 1) * safeLimit;
 
-    const [items, total] = await Promise.all([
-      User.find(filter)
-        .sort({ createdAt: -1 })
-        .skip(skip)
-        .limit(limit)
-        .lean(),
-
-      User.countDocuments(filter),
+    const [rows, total] = await Promise.all([
+      prisma.user.findMany({
+        where,
+        orderBy: { createdAt: "desc" },
+        skip,
+        take: safeLimit,
+      }),
+      prisma.user.count({ where }),
     ]);
 
     return {
-      items,
+      items: rows.map((u) => serializeUser(u)!),
       total,
-      page,
-      limit,
+      page: safePage,
+      limit: safeLimit,
     };
   },
 
   async findById(id: string) {
-    await connectDB();
-    return User.findById(id).lean();
+    if (!isValidUuid(id)) return null;
+    const row = await prisma.user.findUnique({ where: { id } });
+    return serializeUser(row);
   },
 
   async findByEmail(email: string) {
-    await connectDB();
-    return User.findOne({
-      email: email.toLowerCase(),
-    }).lean();
+    const row = await prisma.user.findUnique({
+      where: { email: email.toLowerCase().trim() },
+    });
+    return serializeUser(row);
   },
 
   async create(input: {
@@ -132,14 +126,15 @@ export const userService = {
     department?: string;
     designation?: string;
     joiningDate?: string;
+    endDate?: string;
     employeeId?: string;
     phone?: string;
     whatsappOptIn?: boolean;
   }) {
-    await connectDB();
-
-    const existing = await User.findOne({
-      email: input.email.toLowerCase(),
+    const email = input.email.toLowerCase().trim();
+    const existing = await prisma.user.findUnique({
+      where: { email },
+      select: { id: true },
     });
 
     if (existing) {
@@ -147,105 +142,133 @@ export const userService = {
     }
 
     const passwordHash = await bcrypt.hash(input.password, 10);
-
-    const employeeId =
-      input.employeeId ?? (await getNextEmployeeId());
+    const employeeId = input.employeeId?.trim() || (await getNextEmployeeId());
 
     const fullName =
       input.name?.trim() ||
       [input.firstName?.trim(), input.lastName?.trim()].filter(Boolean).join(" ") ||
       "Employee";
 
-    const user = await User.create({
-      name: fullName,
-      firstName: input.firstName?.trim() || undefined,
-      lastName: input.lastName?.trim() || undefined,
-      email: input.email.toLowerCase(),
-      passwordHash,
-      role: input.role,
-      department: input.department,
-      designation: input.designation,
-      joiningDate: input.joiningDate
-        ? new Date(input.joiningDate)
-        : undefined,
-      employeeId,
-      isActive: true,
-      phone: input.phone || undefined,
-      whatsappOptIn: input.whatsappOptIn ?? true,
-
-      availabilityStatus: "ACTIVE",
-      leaveFrom: null,
-      leaveTo: null,
-      leaveReason: "",
+    const user = await prisma.user.create({
+      data: {
+        name: fullName,
+        firstName: input.firstName?.trim() || null,
+        lastName: input.lastName?.trim() || null,
+        email,
+        passwordHash,
+        role: input.role,
+        department: input.department?.trim() || null,
+        designation: input.designation?.trim() || null,
+        joiningDate: input.joiningDate ? new Date(input.joiningDate) : null,
+        endDate: input.endDate ? new Date(input.endDate) : null,
+        employeeId,
+        isActive: true,
+        phone: input.phone?.trim() || null,
+        whatsappOptIn: input.whatsappOptIn ?? true,
+        availabilityStatus: "ACTIVE",
+        availability: "AVAILABLE",
+        leaveFrom: null,
+        leaveTo: null,
+        leaveReason: "",
+      },
     });
 
-    return user.toObject();
+    return serializeUser(user)!;
   },
 
-  async updateContactInfo(id: string, input: { phone?: string; whatsappOptIn?: boolean }) {
-    await connectDB();
+  async updateContactInfo(
+    id: string,
+    input: { phone?: string; whatsappOptIn?: boolean }
+  ) {
+    if (!isValidUuid(id)) return null;
 
-    const update: Record<string, unknown> = {};
-    if (input.phone !== undefined) update.phone = input.phone || undefined;
-    if (input.whatsappOptIn !== undefined) update.whatsappOptIn = input.whatsappOptIn;
+    const data: Record<string, unknown> = {};
+    if (input.phone !== undefined) data.phone = input.phone?.trim() || null;
+    if (input.whatsappOptIn !== undefined) data.whatsappOptIn = input.whatsappOptIn;
 
-    return User.findByIdAndUpdate(id, update, { new: true }).lean();
+    try {
+      const updated = await prisma.user.update({ where: { id }, data });
+      return serializeUser(updated);
+    } catch {
+      return null;
+    }
   },
 
   async setActive(id: string, isActive: boolean) {
-    await connectDB();
+    if (!isValidUuid(id)) return null;
 
-    return User.findByIdAndUpdate(
-      id,
-      { isActive },
-      { new: true }
-    ).lean();
+    try {
+      const updated = await prisma.user.update({
+        where: { id },
+        data: {
+          isActive,
+          ...(isActive
+            ? {}
+            : { availabilityStatus: "INACTIVE", availability: "INACTIVE" }),
+        },
+      });
+      return serializeUser(updated);
+    } catch {
+      return null;
+    }
   },
 
   async updateAvailability(input: {
     userId: string;
     availabilityStatus:
-    | "ACTIVE"
-    | "ON_LEAVE"
-    | "WFH"
-    | "HALF_DAY"
-    | "INACTIVE";
+      | "ACTIVE"
+      | "ON_LEAVE"
+      | "WFH"
+      | "HALF_DAY"
+      | "INACTIVE";
     leaveFrom?: string;
     leaveTo?: string;
     leaveReason?: string;
     updatedBy?: string;
   }) {
-    await connectDB();
+    if (!isValidUuid(input.userId)) return null;
 
-    const update: Record<string, unknown> = {
-      availabilityStatus: input.availabilityStatus,
+    const mappedStatus: "ACTIVE" | "ON_LEAVE" | "INACTIVE" =
+      input.availabilityStatus === "ON_LEAVE"
+        ? "ON_LEAVE"
+        : input.availabilityStatus === "INACTIVE"
+          ? "INACTIVE"
+          : "ACTIVE";
+
+    const mappedType:
+      | "AVAILABLE"
+      | "ON_LEAVE"
+      | "WFH"
+      | "HALF_DAY"
+      | "INACTIVE" =
+      input.availabilityStatus === "ACTIVE" ? "AVAILABLE" : input.availabilityStatus;
+
+    const data: Record<string, unknown> = {
+      availabilityStatus: mappedStatus,
+      availability: mappedType,
     };
 
     if (input.availabilityStatus === "ON_LEAVE") {
-      update.leaveFrom = input.leaveFrom
-        ? new Date(input.leaveFrom)
-        : null;
-
-      update.leaveTo = input.leaveTo
-        ? new Date(input.leaveTo)
-        : null;
-
-      update.leaveReason = input.leaveReason ?? "";
+      data.leaveFrom = input.leaveFrom ? new Date(input.leaveFrom) : null;
+      data.leaveTo = input.leaveTo ? new Date(input.leaveTo) : null;
+      data.leaveReason = input.leaveReason ?? "";
     } else {
-      update.leaveFrom = null;
-      update.leaveTo = null;
-      update.leaveReason = "";
+      data.leaveFrom = null;
+      data.leaveTo = null;
+      data.leaveReason = "";
     }
 
-    return User.findByIdAndUpdate(
-      input.userId,
-      update,
-      {
-        new: true,
-        runValidators: true,
-      }
-    ).lean();
+    try {
+      const updated = await prisma.user.update({
+        where: { id: input.userId },
+        data,
+      });
+      return serializeUser(updated);
+    } catch {
+      return null;
+    }
   },
+
   async update(
     id: string,
     input: {
@@ -256,61 +279,102 @@ export const userService = {
       department?: string;
       designation?: string;
       joiningDate?: string;
+      endDate?: string | null;
       phone?: string;
       whatsappOptIn?: boolean;
       role?: UserRole;
       isActive?: boolean;
     }
   ) {
-    await connectDB();
-    const update: Record<string, unknown> = {};
+    if (!isValidUuid(id)) return null;
 
-    if (input.firstName !== undefined) update.firstName = input.firstName.trim();
-    if (input.lastName !== undefined) update.lastName = input.lastName.trim();
+    const existingUser = await prisma.user.findUnique({ where: { id } });
+    if (!existingUser) return null;
+
+    const data: Record<string, unknown> = {};
+
+    if (input.firstName !== undefined) data.firstName = input.firstName.trim();
+    if (input.lastName !== undefined) data.lastName = input.lastName.trim();
 
     if (input.firstName !== undefined || input.lastName !== undefined) {
-      const user = await User.findById(id).lean();
-      const fn = input.firstName !== undefined ? input.firstName.trim() : (user as any)?.firstName ?? "";
-      const ln = input.lastName !== undefined ? input.lastName.trim() : (user as any)?.lastName ?? "";
-      update.name = [fn, ln].filter(Boolean).join(" ") || input.name || (user as any)?.name || "Employee";
+      const fn =
+        input.firstName !== undefined
+          ? input.firstName.trim()
+          : existingUser.firstName ?? "";
+      const ln =
+        input.lastName !== undefined
+          ? input.lastName.trim()
+          : existingUser.lastName ?? "";
+      data.name =
+        [fn, ln].filter(Boolean).join(" ") ||
+        input.name ||
+        existingUser.name ||
+        "Employee";
     } else if (input.name !== undefined) {
-      update.name = input.name.trim();
+      data.name = input.name.trim();
     }
 
     if (input.email !== undefined) {
-      const existing = await User.findOne({ email: input.email.toLowerCase(), _id: { $ne: id } });
-      if (existing) throw new Error("A user with this email already exists");
-      update.email = input.email.toLowerCase().trim();
+      const normalizedEmail = input.email.toLowerCase().trim();
+      const dup = await prisma.user.findFirst({
+        where: { email: normalizedEmail, NOT: { id } },
+        select: { id: true },
+      });
+      if (dup) throw new Error("A user with this email already exists");
+      data.email = normalizedEmail;
     }
 
-    if (input.department !== undefined) update.department = input.department.trim();
-    if (input.designation !== undefined) update.designation = input.designation.trim();
+    if (input.department !== undefined) {
+      data.department = input.department.trim() || null;
+    }
+    if (input.designation !== undefined) {
+      data.designation = input.designation.trim() || null;
+    }
     if (input.joiningDate !== undefined) {
-      update.joiningDate = input.joiningDate ? new Date(input.joiningDate) : undefined;
+      data.joiningDate = input.joiningDate ? new Date(input.joiningDate) : null;
     }
-    if (input.phone !== undefined) update.phone = input.phone || undefined;
-    if (input.whatsappOptIn !== undefined) update.whatsappOptIn = input.whatsappOptIn;
-    if (input.role !== undefined) update.role = input.role;
-    if (input.isActive !== undefined) update.isActive = input.isActive;
+    if (input.endDate !== undefined) {
+      data.endDate = input.endDate ? new Date(input.endDate) : null;
+    }
+    if (input.phone !== undefined) data.phone = input.phone.trim() || null;
+    if (input.whatsappOptIn !== undefined) {
+      data.whatsappOptIn = input.whatsappOptIn;
+    }
+    if (input.role !== undefined) data.role = input.role;
+    if (input.isActive !== undefined) data.isActive = input.isActive;
 
-    return User.findByIdAndUpdate(id, update, { new: true, runValidators: true }).lean();
+    const updated = await prisma.user.update({ where: { id }, data });
+    return serializeUser(updated);
   },
 
   async delete(id: string) {
-    await connectDB();
-
-    return User.findByIdAndDelete(id).lean();
+    if (!isValidUuid(id)) return null;
+    try {
+      const deleted = await prisma.user.delete({ where: { id } });
+      return serializeUser(deleted);
+    } catch {
+      return null;
+    }
   },
 
   /**
-   * All active Admin + Super Admin users — used to fan out approval-request
-   * notifications (task updates, leave requests) and to populate the Super
-   * Admin's "choose a leave approver" dropdown.
+   * All active Admin + Super Admin users.
    */
   async listAdmins() {
-    await connectDB();
-    return User.find({ role: { $in: ["ADMIN", "SUPER_ADMIN"] }, isActive: true }, "name email role department")
-      .sort({ name: 1 })
-      .lean();
+    const rows = await prisma.user.findMany({
+      where: {
+        role: { in: ["ADMIN", "SUPER_ADMIN"] },
+        isActive: true,
+      },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role: true,
+        department: true,
+      },
+      orderBy: { name: "asc" },
+    });
+    return rows.map(withMongoId);
   },
 };

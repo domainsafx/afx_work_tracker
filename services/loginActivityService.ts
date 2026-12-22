@@ -1,8 +1,9 @@
-import { connectDB } from "@/lib/db";
-import User from "@/models/User";
-import LoginActivity from "@/models/LoginActivity";
+import { Prisma } from "@/generated/prisma/client";
+import { prisma } from "@/lib/prisma";
+import { isValidUuid } from "@/lib/prisma-helpers";
 import { parseUserAgent } from "@/lib/userAgent";
 import { getISTDayBoundsInUTC } from "@/lib/timezone";
+import type { DeviceType } from "@/generated/prisma/enums";
 import type { UserRole, ILoginActivity } from "@/types";
 
 export interface RecordLoginParams {
@@ -37,66 +38,99 @@ export interface LoginHistoryFilters {
   requestingUserId: string;
 }
 
-/**
- * Record a successful login activity event.
- * Enforces a 3-second deduplication guard to eliminate duplicate triggers.
- * Updates the user's lastLoginAt timestamp.
- */
-export async function recordLoginActivity(params: RecordLoginParams): Promise<ILoginActivity | null> {
-  await connectDB();
+function serializeLoginActivity(a: any): ILoginActivity {
+  return {
+    _id: a.id,
+    user: a.userId ?? "",
+    userName: a.userName,
+    userEmail: a.userEmail,
+    userRole: a.userRole,
+    employeeId: a.employeeId || undefined,
+    department: a.department || undefined,
+    loginAt: a.loginAt,
+    ipAddress: a.ipAddress,
+    userAgent: a.userAgent,
+    browser: a.browser,
+    os: a.os,
+    device: a.device,
+    status: a.status,
+  };
+}
 
-  const user = await User.findById(params.userId).select("name email role employeeId department isActive").lean();
+/**
+ * Record a successful login activity event in PostgreSQL.
+ * Enforces a 3-second deduplication guard and atomically updates `lastLoginAt`.
+ */
+export async function recordLoginActivity(
+  params: RecordLoginParams
+): Promise<ILoginActivity | null> {
+  if (!isValidUuid(params.userId)) return null;
+
+  const user = await prisma.user.findUnique({
+    where: { id: params.userId },
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      role: true,
+      employeeId: true,
+      department: true,
+      isActive: true,
+    },
+  });
+
   if (!user || !user.isActive) {
     return null;
   }
 
   const loginTime = params.loginAt || new Date();
-
-  // Deduplication guard: ignore duplicate calls for the same user within 3 seconds
   const threeSecondsAgo = new Date(loginTime.getTime() - 3000);
-  const recent = await LoginActivity.findOne({
-    user: user._id,
-    loginAt: { $gte: threeSecondsAgo },
-  }).lean();
+
+  const recent = await prisma.loginActivity.findFirst({
+    where: {
+      userId: user.id,
+      loginAt: { gte: threeSecondsAgo },
+    },
+    orderBy: { loginAt: "desc" },
+  });
 
   if (recent) {
-    return recent as unknown as ILoginActivity;
+    return serializeLoginActivity(recent);
   }
 
   const { browser, os, device } = parseUserAgent(params.userAgent);
 
-  const activity = await LoginActivity.create({
-    user: user._id,
-    userName: user.name,
-    userEmail: user.email.toLowerCase(),
-    userRole: user.role,
-    employeeId: user.employeeId || undefined,
-    department: user.department || undefined,
-    loginAt: loginTime,
-    ipAddress: params.ipAddress || "Unknown",
-    userAgent: params.userAgent || "Unknown",
-    browser,
-    os,
-    device,
-    status: "SUCCESS",
-  });
+  const [activity] = await prisma.$transaction([
+    prisma.loginActivity.create({
+      data: {
+        userId: user.id,
+        userName: user.name,
+        userEmail: user.email.toLowerCase(),
+        userRole: user.role,
+        employeeId: user.employeeId || null,
+        department: user.department || null,
+        loginAt: loginTime,
+        ipAddress: params.ipAddress || "Unknown",
+        userAgent: params.userAgent || "Unknown",
+        browser,
+        os,
+        device: (device || "unknown") as DeviceType,
+        status: "SUCCESS",
+      },
+    }),
+    prisma.user.update({
+      where: { id: user.id },
+      data: { lastLoginAt: loginTime },
+    }),
+  ]);
 
-  // Update user's lastLoginAt atomically
-  await User.findByIdAndUpdate(user._id, {
-    $set: { lastLoginAt: loginTime },
-  });
-
-  return (activity.toObject ? activity.toObject() : activity) as unknown as ILoginActivity;
+  return serializeLoginActivity(activity);
 }
 
 /**
  * Get aggregated employee login activity summary with pagination and role-based scoping.
- * ADMIN can only view EMPLOYEE records.
- * SUPER_ADMIN has global visibility.
  */
 export async function getLoginSummary(filters: LoginSummaryFilters) {
-  await connectDB();
-
   const {
     search,
     department,
@@ -108,31 +142,31 @@ export async function getLoginSummary(filters: LoginSummaryFilters) {
     requestingUserRole,
   } = filters;
 
-  if (requestingUserRole !== "SUPER_ADMIN" && requestingUserRole !== "ADMIN") {
+  if (
+    requestingUserRole !== "SUPER_ADMIN" &&
+    requestingUserRole !== "ADMIN"
+  ) {
     throw new Error("FORBIDDEN");
   }
 
-  const userQuery: any = {};
+  const userWhere: any = {};
 
-  // Role scoping
   if (requestingUserRole === "ADMIN") {
-    userQuery.role = "EMPLOYEE";
+    userWhere.role = "EMPLOYEE";
   } else if (role && ["SUPER_ADMIN", "ADMIN", "EMPLOYEE"].includes(role)) {
-    userQuery.role = role;
+    userWhere.role = role;
   }
 
-  // Department filter
   if (department && department !== "ALL") {
-    userQuery.department = department;
+    userWhere.department = department;
   }
 
-  // Search filter
   if (search && search.trim()) {
     const s = search.trim();
-    userQuery.$or = [
-      { name: { $regex: s, $options: "i" } },
-      { employeeId: { $regex: s, $options: "i" } },
-      { email: { $regex: s, $options: "i" } },
+    userWhere.OR = [
+      { name: { contains: s, mode: "insensitive" } },
+      { employeeId: { contains: s, mode: "insensitive" } },
+      { email: { contains: s, mode: "insensitive" } },
     ];
   }
 
@@ -141,74 +175,113 @@ export async function getLoginSummary(filters: LoginSummaryFilters) {
   const skip = (safePage - 1) * safeLimit;
 
   const [users, totalUsers] = await Promise.all([
-    User.find(userQuery)
-      .select("name email employeeId department role lastLoginAt isActive")
-      .sort({ name: 1 })
-      .skip(skip)
-      .limit(safeLimit)
-      .lean(),
-    User.countDocuments(userQuery),
+    prisma.user.findMany({
+      where: userWhere,
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        employeeId: true,
+        department: true,
+        role: true,
+        lastLoginAt: true,
+        isActive: true,
+      },
+      orderBy: { name: "asc" },
+      skip,
+      take: safeLimit,
+    }),
+    prisma.user.count({ where: userWhere }),
   ]);
 
-  // IST Date filter for activity counts
-  const dateMatch: any = {};
+  const dateFilter: Record<string, Date> = {};
   if (startDate) {
-    dateMatch.$gte = getISTDayBoundsInUTC(startDate).startUtc;
+    dateFilter.gte = getISTDayBoundsInUTC(startDate).startUtc;
   }
   if (endDate) {
-    dateMatch.$lte = getISTDayBoundsInUTC(endDate).endUtcInclusive;
+    dateFilter.lte = getISTDayBoundsInUTC(endDate).endUtcInclusive;
   }
-  const hasDateFilter = startDate || endDate;
+  const hasDateFilter = Boolean(startDate || endDate);
 
-  const items = await Promise.all(
-    users.map(async (u) => {
-      const [latestLogin, totalLogins] = await Promise.all([
-        LoginActivity.findOne({ user: u._id }).sort({ loginAt: -1 }).lean(),
-        LoginActivity.countDocuments({
-          user: u._id,
-          ...(hasDateFilter ? { loginAt: dateMatch } : {}),
-        }),
-      ]);
+  const userIds = users.map((u) => u.id);
+  const validUserIds = userIds.filter(isValidUuid);
 
-      return {
-        user: {
-          _id: u._id.toString(),
-          name: u.name,
-          email: u.email,
-          employeeId: u.employeeId || null,
-          department: u.department || null,
-          role: u.role,
-          lastLoginAt: u.lastLoginAt || null,
-          isActive: u.isActive,
-        },
-        latestLogin: latestLogin
-          ? {
-              _id: latestLogin._id.toString(),
-              loginAt: latestLogin.loginAt,
-              ipAddress: latestLogin.ipAddress,
-              browser: latestLogin.browser,
-              os: latestLogin.os,
-              device: latestLogin.device,
-              status: latestLogin.status,
-            }
-          : null,
-        totalLogins,
-      };
-    })
+  const [latestPerUser, countGroups] = await Promise.all([
+    validUserIds.length > 0
+      ? prisma.$queryRaw<Array<any>>`
+          SELECT DISTINCT ON ("userId")
+            "id", "userId", "loginAt", "ipAddress", "browser", "os", "device", "status"
+          FROM "login_activities"
+          WHERE "userId" IN (${Prisma.join(
+            validUserIds.map((id) => Prisma.sql`${id}::uuid`)
+          )})
+          ORDER BY "userId", "loginAt" DESC
+        `
+      : Promise.resolve([]),
+    validUserIds.length > 0
+      ? prisma.loginActivity.groupBy({
+          by: ["userId"],
+          where: {
+            userId: { in: validUserIds },
+            ...(hasDateFilter ? { loginAt: dateFilter } : {}),
+          },
+          _count: { _all: true },
+        })
+      : Promise.resolve([]),
+  ]);
+
+  const latestMap = new Map(latestPerUser.map((l) => [l.userId, l]));
+  const countMap = new Map(
+    countGroups.map((g) => [g.userId, g._count._all])
   );
 
-  // Overall statistics for the monitoring view
-  const activityScopeQuery: any = {};
+  const items = users.map((u) => {
+    const latestLogin = latestMap.get(u.id);
+    const totalLogins = countMap.get(u.id) ?? 0;
+
+    return {
+      user: {
+        _id: u.id,
+        name: u.name,
+        email: u.email,
+        employeeId: u.employeeId || null,
+        department: u.department || null,
+        role: u.role,
+        lastLoginAt: u.lastLoginAt || null,
+        isActive: u.isActive,
+      },
+      latestLogin: latestLogin
+        ? {
+            _id: latestLogin.id,
+            loginAt: latestLogin.loginAt,
+            ipAddress: latestLogin.ipAddress,
+            browser: latestLogin.browser,
+            os: latestLogin.os,
+            device: latestLogin.device,
+            status: latestLogin.status,
+          }
+        : null,
+      totalLogins,
+    };
+  });
+
+  const activityScopeWhere: any = {};
   if (requestingUserRole === "ADMIN") {
-    activityScopeQuery.userRole = "EMPLOYEE";
+    activityScopeWhere.userRole = "EMPLOYEE";
   }
   if (hasDateFilter) {
-    activityScopeQuery.loginAt = dateMatch;
+    activityScopeWhere.loginAt = dateFilter;
   }
 
-  const [totalActivitiesCount, activeUsersList] = await Promise.all([
-    LoginActivity.countDocuments(activityScopeQuery),
-    LoginActivity.distinct("user", activityScopeQuery),
+  const [totalActivitiesCount, activeUsersGroups] = await Promise.all([
+    prisma.loginActivity.count({ where: activityScopeWhere }),
+    prisma.loginActivity.groupBy({
+      by: ["userId"],
+      where: {
+        ...activityScopeWhere,
+        userId: { not: null },
+      },
+    }),
   ]);
 
   return {
@@ -221,7 +294,7 @@ export async function getLoginSummary(filters: LoginSummaryFilters) {
     },
     stats: {
       totalLogins: totalActivitiesCount,
-      activeUsersCount: activeUsersList.length,
+      activeUsersCount: activeUsersGroups.length,
       totalEmployees: totalUsers,
     },
   };
@@ -231,8 +304,6 @@ export async function getLoginSummary(filters: LoginSummaryFilters) {
  * Get detailed paginated login activity history with role-based scoping.
  */
 export async function getLoginHistory(filters: LoginHistoryFilters) {
-  await connectDB();
-
   const {
     userId,
     search,
@@ -245,52 +316,59 @@ export async function getLoginHistory(filters: LoginHistoryFilters) {
     requestingUserRole,
   } = filters;
 
-  if (requestingUserRole !== "SUPER_ADMIN" && requestingUserRole !== "ADMIN") {
+  if (
+    requestingUserRole !== "SUPER_ADMIN" &&
+    requestingUserRole !== "ADMIN"
+  ) {
     throw new Error("FORBIDDEN");
   }
 
-  const query: any = {};
+  const where: any = {};
 
-  // If viewing specific user history, verify permissions
   if (userId) {
-    const targetUser = await User.findById(userId).select("role department").lean();
+    if (!isValidUuid(userId)) {
+      throw new Error("USER_NOT_FOUND");
+    }
+    const targetUser = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { role: true, department: true },
+    });
     if (!targetUser) {
       throw new Error("USER_NOT_FOUND");
     }
     if (requestingUserRole === "ADMIN" && targetUser.role !== "EMPLOYEE") {
       throw new Error("FORBIDDEN");
     }
-    query.user = userId;
+    where.userId = userId;
   } else {
-    // Scoping for broad history view
     if (requestingUserRole === "ADMIN") {
-      query.userRole = "EMPLOYEE";
+      where.userRole = "EMPLOYEE";
     } else if (role && ["SUPER_ADMIN", "ADMIN", "EMPLOYEE"].includes(role)) {
-      query.userRole = role;
+      where.userRole = role;
     }
   }
 
   if (department && department !== "ALL") {
-    query.department = department;
+    where.department = department;
   }
 
   if (search && search.trim()) {
     const s = search.trim();
-    query.$or = [
-      { userName: { $regex: s, $options: "i" } },
-      { employeeId: { $regex: s, $options: "i" } },
-      { userEmail: { $regex: s, $options: "i" } },
-      { ipAddress: { $regex: s, $options: "i" } },
+    where.OR = [
+      { userName: { contains: s, mode: "insensitive" } },
+      { employeeId: { contains: s, mode: "insensitive" } },
+      { userEmail: { contains: s, mode: "insensitive" } },
+      { ipAddress: { contains: s, mode: "insensitive" } },
     ];
   }
 
   if (startDate || endDate) {
-    query.loginAt = {};
+    where.loginAt = {};
     if (startDate) {
-      query.loginAt.$gte = getISTDayBoundsInUTC(startDate).startUtc;
+      where.loginAt.gte = getISTDayBoundsInUTC(startDate).startUtc;
     }
     if (endDate) {
-      query.loginAt.$lte = getISTDayBoundsInUTC(endDate).endUtcInclusive;
+      where.loginAt.lte = getISTDayBoundsInUTC(endDate).endUtcInclusive;
     }
   }
 
@@ -299,18 +377,19 @@ export async function getLoginHistory(filters: LoginHistoryFilters) {
   const skip = (safePage - 1) * safeLimit;
 
   const [activities, total] = await Promise.all([
-    LoginActivity.find(query)
-      .sort({ loginAt: -1 })
-      .skip(skip)
-      .limit(safeLimit)
-      .lean(),
-    LoginActivity.countDocuments(query),
+    prisma.loginActivity.findMany({
+      where,
+      orderBy: { loginAt: "desc" },
+      skip,
+      take: safeLimit,
+    }),
+    prisma.loginActivity.count({ where }),
   ]);
 
   return {
     items: activities.map((a) => ({
-      _id: a._id.toString(),
-      user: a.user.toString(),
+      _id: a.id,
+      user: a.userId ?? null,
       userName: a.userName,
       userEmail: a.userEmail,
       userRole: a.userRole,

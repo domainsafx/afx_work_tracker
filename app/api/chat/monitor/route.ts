@@ -1,20 +1,17 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { isValidUuid, withMongoId } from "@/lib/prisma-helpers";
 import { chatService } from "@/services/chatService";
 import { canMonitorChats } from "@/utils/permissions";
-import User from "@/models/User";
-import { connectDB } from "@/lib/db";
 import type { UserRole } from "@/types";
 
 // GET /api/chat/monitor - oversight list.
-//   SUPER_ADMIN sees every conversation (all Employee + Admin chats).
-//   ADMIN sees every conversation that includes at least one Employee.
-// Read-only: this endpoint never exposes a way to post into these threads
-// unless the caller is also a participant (that goes through the normal
-// /api/chat/conversations endpoints instead).
 export async function GET() {
   const session = await auth();
-  if (!session?.user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!session?.user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
 
   const role = (session.user as any).role as UserRole;
   if (!canMonitorChats(role)) {
@@ -23,12 +20,28 @@ export async function GET() {
 
   const conversations = await chatService.listMonitorConversations(role);
 
-  await connectDB();
   const allUserIds = Array.from(
-    new Set(conversations.flatMap((c: any) => c.participants.map((p: any) => p.toString())))
+    new Set(
+      conversations
+        .flatMap((c: any) => c.participants.map((p: any) => p.toString()))
+        .filter((id: string) => isValidUuid(id))
+    )
   );
-  const users = await User.find({ _id: { $in: allUserIds } }, "name role department isActive").lean();
-  const userMap = new Map(users.map((u: any) => [u._id.toString(), u]));
+
+  const users =
+    allUserIds.length > 0
+      ? await prisma.user.findMany({
+          where: { id: { in: allUserIds } },
+          select: {
+            id: true,
+            name: true,
+            role: true,
+            department: true,
+            isActive: true,
+          },
+        })
+      : [];
+  const userMap = new Map(users.map((u) => [u.id, withMongoId(u)]));
 
   const items = conversations.map((c: any) => {
     const participantDetails = c.participants

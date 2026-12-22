@@ -1,6 +1,13 @@
+import { isIP } from "node:net";
+
 /**
- * Production-ready rate limiter with sliding window, automatic expired key cleanup,
- * bounded memory protection (eviction), spoofing mitigation, and optional distributed Redis/Upstash support.
+ * Rate limiter supporting:
+ * 1. Atomic fixed-window Upstash Redis counters (`EVAL` Lua `INCR` + initial `PEXPIRE`)
+ *    when `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` are configured.
+ *    If the configured shared store fails or returns malformed data, it FAILS CLOSED
+ *    without silently falling back to process-local memory.
+ * 2. Process-local sliding-window in-memory storage when no shared store is configured
+ *    (development/testing or explicitly non-replicated single-process deployments).
  */
 
 interface Bucket {
@@ -8,14 +15,32 @@ interface Bucket {
   resetAt: number;
 }
 
+export interface RateLimitResult {
+  allowed: boolean;
+  reason?: "LIMIT_EXCEEDED" | "STORE_UNAVAILABLE";
+}
+
 const MAX_BUCKETS = 10_000;
 const CLEANUP_INTERVAL_MS = 60_000;
+const UPSTASH_TIMEOUT_MS = 3_000;
 
-// In-memory sliding window bucket store
+// Atomic fixed-window counter: sets PEXPIRE only when key is created (count == 1)
+// or if an existing key somehow lacks TTL (< 0), avoiding sliding extension or non-atomic races.
+const REDIS_ATOMIC_FIXED_WINDOW_LUA = `
+local current = redis.call("INCR", KEYS[1])
+if current == 1 then
+  redis.call("PEXPIRE", KEYS[1], tonumber(ARGV[1]))
+elseif redis.call("PTTL", KEYS[1]) < 0 then
+  redis.call("PEXPIRE", KEYS[1], tonumber(ARGV[1]))
+end
+return current
+`.trim();
+
+// In-memory sliding window bucket store (process-local only)
 const buckets = new Map<string, Bucket>();
 
-// Periodic garbage collection for expired entries to prevent memory leaks
 let cleanupTimer: ReturnType<typeof setInterval> | null = null;
+let loggedProductionFallbackWarning = false;
 
 export function cleanupExpiredBuckets(): void {
   const now = Date.now();
@@ -26,7 +51,6 @@ export function cleanupExpiredBuckets(): void {
   }
 }
 
-// Start cleanup timer in Node environment (with unref so it won't hold open test runs or process exit)
 if (typeof setInterval !== "undefined") {
   if (!cleanupTimer) {
     cleanupTimer = setInterval(cleanupExpiredBuckets, CLEANUP_INTERVAL_MS);
@@ -36,22 +60,16 @@ if (typeof setInterval !== "undefined") {
   }
 }
 
-/**
- * Ensures memory does not grow unbounded if a flood of distinct keys arrives
- * within a single cleanup window.
- */
 function ensureCapacity(): void {
   if (buckets.size < MAX_BUCKETS) return;
 
-  // First purge all expired entries
   cleanupExpiredBuckets();
 
-  // If still at or over capacity, evict the earliest resetting entries
   if (buckets.size >= MAX_BUCKETS) {
     const entries = Array.from(buckets.entries()).sort(
       (a, b) => a[1].resetAt - b[1].resetAt
     );
-    const toRemove = Math.ceil(MAX_BUCKETS * 0.2); // Evict oldest 20%
+    const toRemove = Math.ceil(MAX_BUCKETS * 0.2);
     for (let i = 0; i < toRemove && i < entries.length; i++) {
       buckets.delete(entries[i][0]);
     }
@@ -59,8 +77,8 @@ function ensureCapacity(): void {
 }
 
 /**
- * Synchronous in-memory rate limiter with sliding window.
- * Returns true if request is allowed, false if rate limited.
+ * Synchronous process-local in-memory rate limiter.
+ * NOT shared across multiple worker processes and resets on restart.
  */
 export function rateLimit(key: string, limit = 20, windowMs = 60_000): boolean {
   try {
@@ -79,99 +97,157 @@ export function rateLimit(key: string, limit = 20, windowMs = 60_000): boolean {
 
     bucket.count += 1;
     return true;
-  } catch (err) {
-    // Fail-safe: log error and allow request rather than breaking critical user flows
-    console.error("Rate limiter evaluation error:", err);
-    return true;
+  } catch {
+    console.error("[RateLimit] In-memory rate limit evaluation failed.");
+    return false;
   }
 }
 
 /**
- * Async rate limiter with support for Upstash / Redis REST endpoints
- * when configured via UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN,
- * falling back gracefully to the synchronous in-memory store.
+ * Evaluates a rate limit using the configured shared store (Upstash Redis) when
+ * configured, failing closed without falling back to memory if the shared store fails.
  */
-export async function rateLimitAsync(
+export async function checkRateLimit(
   key: string,
   limit = 20,
   windowMs = 60_000
-): Promise<boolean> {
-  const upstashUrl = process.env.UPSTASH_REDIS_REST_URL;
-  const upstashToken = process.env.UPSTASH_REDIS_REST_TOKEN;
+): Promise<RateLimitResult> {
+  const upstashUrl = process.env.UPSTASH_REDIS_REST_URL?.trim();
+  const upstashToken = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
+
+  // Partial configuration is treated as a broken shared store -> fail closed.
+  if (Boolean(upstashUrl) !== Boolean(upstashToken)) {
+    console.error(
+      "[RateLimit] Shared rate-limit configuration incomplete; failing closed."
+    );
+    return { allowed: false, reason: "STORE_UNAVAILABLE" };
+  }
 
   if (upstashUrl && upstashToken) {
-    try {
-      const windowSec = Math.ceil(windowMs / 1000);
-      const redisKey = `ratelimit:${key}`;
+    const normalizedBase = upstashUrl.replace(/\/+$/, "");
+    const safeWindowMs = Math.max(1_000, Math.floor(windowMs));
+    const redisKey = `ratelimit:${key}`;
 
-      const res = await fetch(`${upstashUrl}/pipeline`, {
+    try {
+      const res = await fetch(`${normalizedBase}/`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${upstashToken}`,
           "Content-Type": "application/json",
         },
         body: JSON.stringify([
-          ["INCR", redisKey],
-          ["EXPIRE", redisKey, windowSec],
+          "EVAL",
+          REDIS_ATOMIC_FIXED_WINDOW_LUA,
+          "1",
+          redisKey,
+          String(safeWindowMs),
         ]),
+        signal: AbortSignal.timeout(UPSTASH_TIMEOUT_MS),
       });
 
-      if (res.ok) {
-        const data = await res.json();
-        const currentCount = data?.[0]?.result ?? 1;
-        return currentCount <= limit;
+      if (!res.ok) {
+        console.error(
+          `[RateLimit] Shared Upstash store returned HTTP ${res.status}; failing closed without memory fallback.`
+        );
+        return { allowed: false, reason: "STORE_UNAVAILABLE" };
       }
-    } catch (err) {
-      console.warn("Distributed rate limiter error, falling back to in-memory:", err);
+
+      const data = (await res.json()) as { result?: unknown; error?: unknown };
+      if (data?.error || typeof data?.result !== "number" || !Number.isFinite(data.result)) {
+        console.error(
+          "[RateLimit] Shared Upstash store returned invalid payload; failing closed without memory fallback."
+        );
+        return { allowed: false, reason: "STORE_UNAVAILABLE" };
+      }
+
+      if (data.result > limit) {
+        return { allowed: false, reason: "LIMIT_EXCEEDED" };
+      }
+      return { allowed: true };
+    } catch {
+      console.error(
+        "[RateLimit] Shared Upstash store request failed; failing closed without memory fallback."
+      );
+      return { allowed: false, reason: "STORE_UNAVAILABLE" };
     }
   }
 
-  // Graceful fallback to in-memory store
-  return rateLimit(key, limit, windowMs);
+  // Explicitly configured to require a shared store in production.
+  if (process.env.REQUIRE_SHARED_RATE_LIMIT === "true") {
+    console.error(
+      "[RateLimit] Shared rate limit required but UPSTASH_REDIS_REST_* is not configured; failing closed."
+    );
+    return { allowed: false, reason: "STORE_UNAVAILABLE" };
+  }
+
+  if (process.env.NODE_ENV === "production" && !loggedProductionFallbackWarning) {
+    loggedProductionFallbackWarning = true;
+    console.warn(
+      "[RateLimit] UPSTASH_REDIS_REST_URL/TOKEN not configured; using process-local memory rate limiting (not shared across multiple workers)."
+    );
+  }
+
+  const allowed = rateLimit(key, limit, windowMs);
+  return allowed ? { allowed: true } : { allowed: false, reason: "LIMIT_EXCEEDED" };
 }
 
 /**
- * Resolves the client IP address securely.
- * Mitigates header spoofing by:
- * 1. Prioritizing authenticated cloud provider headers (e.g. Cloudflare 'cf-connecting-ip', Vercel 'x-vercel-forwarded-for')
- *    which are set by the edge network and cannot be spoofed by incoming client HTTP requests.
- * 2. Only trusting 'x-forwarded-for' if TRUST_PROXY="true" or running on recognized cloud hosting (VERCEL, etc.).
- * 3. Falling back safely to '127.0.0.1' to prevent spoofing bypasses when direct untrusted headers are sent.
+ * Boolean convenience wrapper around `checkRateLimit`.
+ * Never falls back to memory when an external shared store fails.
+ */
+export async function rateLimitAsync(
+  key: string,
+  limit = 20,
+  windowMs = 60_000
+): Promise<boolean> {
+  const result = await checkRateLimit(key, limit, windowMs);
+  return result.allowed;
+}
+
+function normalizeValidIp(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const candidate = raw.trim();
+  if (!candidate || candidate.length > 64) return null;
+  return isIP(candidate) !== 0 ? candidate : null;
+}
+
+/**
+ * Resolves the trusted client IP address securely.
+ *
+ * Security model:
+ * - `cf-connecting-ip` is trusted ONLY when `TRUST_CLOUDFLARE="true"` or `CF_PAGES` is set
+ *   (requires origin ports 80/443 firewalled exclusively to Cloudflare edge CIDRs or Authenticated Origin Pulls).
+ * - `x-vercel-forwarded-for` is trusted ONLY when running on Vercel (`VERCEL` is set).
+ * - When `TRUST_PROXY="true"` (Hostinger Nginx reverse proxy), prefers `x-real-ip`
+ *   (set to `$remote_addr` by Nginx, non-spoofable by TCP clients), falling back to `x-forwarded-for`
+ *   if `x-real-ip` is absent.
+ * - Direct untrusted requests fall back safely to `127.0.0.1`.
  */
 export function getClientKey(req: Request): string {
-  // Cloudflare Edge header (tamper-proof at CF proxy)
-  const cfConnectingIp = req.headers.get("cf-connecting-ip");
-  if (cfConnectingIp?.trim()) return cfConnectingIp.trim();
-
-  // Vercel Edge header (tamper-proof on Vercel platform)
-  const vercelIp = req.headers.get("x-vercel-forwarded-for");
-  if (vercelIp?.trim()) {
-    const firstVercel = vercelIp.split(",")[0].trim();
-    if (firstVercel) return firstVercel;
+  if (process.env.TRUST_CLOUDFLARE === "true" || Boolean(process.env.CF_PAGES)) {
+    const cfIp = normalizeValidIp(req.headers.get("cf-connecting-ip"));
+    if (cfIp) return cfIp;
   }
 
-  const isTrustedProxy =
-    process.env.TRUST_PROXY === "true" ||
-    Boolean(process.env.VERCEL) ||
-    Boolean(process.env.CF_PAGES);
+  if (Boolean(process.env.VERCEL)) {
+    const firstVercel = req.headers.get("x-vercel-forwarded-for")?.split(",")[0];
+    const vercelIp = normalizeValidIp(firstVercel);
+    if (vercelIp) return vercelIp;
+  }
 
-  if (isTrustedProxy) {
-    const xForwardedFor = req.headers.get("x-forwarded-for");
-    if (xForwardedFor) {
-      const firstIp = xForwardedFor.split(",")[0].trim();
-      if (firstIp) return firstIp;
-    }
+  if (process.env.TRUST_PROXY === "true") {
+    // Prefer X-Real-IP (Nginx `proxy_set_header X-Real-IP $remote_addr;`) over client-prependable X-Forwarded-For
+    const realIp = normalizeValidIp(req.headers.get("x-real-ip"));
+    if (realIp) return realIp;
 
-    const xRealIp = req.headers.get("x-real-ip");
-    if (xRealIp?.trim()) return xRealIp.trim();
+    const firstForwarded = req.headers.get("x-forwarded-for")?.split(",")[0];
+    const forwardedIp = normalizeValidIp(firstForwarded);
+    if (forwardedIp) return forwardedIp;
   }
 
   return "127.0.0.1";
 }
 
-/**
- * For testing and monitoring purposes.
- */
 export function _getRateLimitStats() {
   return {
     bucketCount: buckets.size,
@@ -181,4 +257,5 @@ export function _getRateLimitStats() {
 
 export function _resetRateLimitBuckets() {
   buckets.clear();
+  loggedProductionFallbackWarning = false;
 }

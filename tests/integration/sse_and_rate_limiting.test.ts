@@ -11,6 +11,8 @@ describe("Integration: Rate Limiter Stress & Header Spoofing Mitigation", () => 
   beforeEach(() => {
     _resetRateLimitBuckets();
     delete process.env.TRUST_PROXY;
+    delete process.env.TRUST_CLOUDFLARE;
+    delete process.env.CF_PAGES;
     delete process.env.VERCEL;
   });
 
@@ -23,14 +25,28 @@ describe("Integration: Rate Limiter Stress & Header Spoofing Mitigation", () => 
       expect(getClientKey(spoofedReq)).toBe("127.0.0.1");
     });
 
-    it("should trust tamper-proof Cloudflare cf-connecting-ip header", () => {
-      const cfReq = new Request("http://localhost/api/test", {
+    it("should reject spoofed cf-connecting-ip unless TRUST_CLOUDFLARE is enabled", () => {
+      const spoofedCfReq = new Request("http://localhost/api/test", {
         headers: {
           "cf-connecting-ip": "203.0.113.88",
           "x-forwarded-for": "198.51.100.99",
         },
       });
-      expect(getClientKey(cfReq)).toBe("203.0.113.88");
+      expect(getClientKey(spoofedCfReq)).toBe("127.0.0.1");
+
+      process.env.TRUST_CLOUDFLARE = "true";
+      expect(getClientKey(spoofedCfReq)).toBe("203.0.113.88");
+    });
+
+    it("should prefer x-real-ip over spoofed x-forwarded-for when TRUST_PROXY is enabled", () => {
+      process.env.TRUST_PROXY = "true";
+      const nginxReq = new Request("http://localhost/api/test", {
+        headers: {
+          "x-real-ip": "203.0.113.55",
+          "x-forwarded-for": "198.51.100.1, 203.0.113.55",
+        },
+      });
+      expect(getClientKey(nginxReq)).toBe("203.0.113.55");
     });
 
     it("should trust X-Forwarded-For when TRUST_PROXY='true'", () => {

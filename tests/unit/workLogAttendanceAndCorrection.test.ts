@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { Prisma } from "@/generated/prisma/client";
 import {
   getISTDateKey,
   getISTTodayDateKey,
@@ -12,9 +13,70 @@ import { workLogService } from "@/services/workLogServices";
 import { attendanceService } from "@/services/attendanceService";
 import { correctionRequestService } from "@/services/correctionRequestService";
 
-// Mock DB connection
-vi.mock("@/lib/db", () => ({
-  connectDB: vi.fn().mockResolvedValue(true),
+const { mockPrisma } = vi.hoisted(() => {
+  const client: any = {
+    user: {
+      findUnique: vi.fn(),
+      findMany: vi.fn(),
+    },
+    workLog: {
+      findFirst: vi.fn(),
+      findUnique: vi.fn(),
+      findMany: vi.fn(),
+      create: vi.fn(),
+      update: vi.fn(),
+      delete: vi.fn(),
+      count: vi.fn(),
+    },
+    workLogTask: {
+      deleteMany: vi.fn(),
+      createMany: vi.fn(),
+    },
+    workLogActivity: {
+      deleteMany: vi.fn(),
+      createMany: vi.fn(),
+    },
+    leaveRequest: {
+      findFirst: vi.fn(),
+      findMany: vi.fn(),
+    },
+    holiday: {
+      findFirst: vi.fn(),
+      findMany: vi.fn(),
+    },
+    attendance: {
+      findUnique: vi.fn(),
+      findMany: vi.fn(),
+      create: vi.fn(),
+      upsert: vi.fn(),
+    },
+    attendanceAuditLog: {
+      create: vi.fn(),
+      findMany: vi.fn(),
+    },
+    workLogCorrectionRequest: {
+      findFirst: vi.fn(),
+      findUnique: vi.fn(),
+      findMany: vi.fn(),
+      create: vi.fn(),
+      update: vi.fn(),
+      updateMany: vi.fn(),
+      count: vi.fn(),
+      groupBy: vi.fn(),
+    },
+    $queryRaw: vi.fn(),
+    $transaction: vi.fn(async (arg: any) => {
+      if (typeof arg === "function") return arg(client);
+      if (Array.isArray(arg)) return Promise.all(arg);
+      return null;
+    }),
+  };
+  return { mockPrisma: client };
+});
+
+vi.mock("@/lib/prisma", () => ({
+  prisma: mockPrisma,
+  default: mockPrisma,
 }));
 
 vi.mock("@/services/notificationService", () => ({
@@ -23,92 +85,28 @@ vi.mock("@/services/notificationService", () => ({
   },
 }));
 
-// Stateful Mongoose query builder helper
-function makeLeanQuery(value: any) {
-  const q: any = {
-    select: () => q,
-    populate: () => q,
-    sort: () => q,
-    skip: () => q,
-    limit: () => q,
-    session: () => q,
-    lean: vi.fn().mockResolvedValue(value),
-  };
-  return q;
-}
-
-vi.mock("@/models/User", () => ({
-  default: {
-    findById: vi.fn(),
-    find: vi.fn(),
-  },
-}));
-
-vi.mock("@/models/WorkLog", () => ({
-  WorkLog: {
-    findOne: vi.fn(),
-    findById: vi.fn(),
-    create: vi.fn(),
-    find: vi.fn(),
-    countDocuments: vi.fn(),
-    aggregate: vi.fn(),
-  },
-}));
-
-vi.mock("@/models/LeaveRequest", () => ({
-  default: {
-    findOne: vi.fn(),
-    find: vi.fn(),
-  },
-}));
-
-vi.mock("@/models/Holiday", () => ({
-  default: {
-    findOne: vi.fn(),
-    find: vi.fn(),
-  },
-}));
-
-vi.mock("@/models/Attendance", () => ({
-  default: {
-    findOne: vi.fn(),
-    findOneAndUpdate: vi.fn(),
-    create: vi.fn(),
-    find: vi.fn(),
-  },
-}));
-
-vi.mock("@/models/AttendanceAuditLog", () => ({
-  default: {
-    create: vi.fn(),
-    find: vi.fn(),
-  },
-}));
-
-vi.mock("@/models/WorkLogCorrectionRequest", () => ({
-  default: {
-    findOne: vi.fn(),
-    findById: vi.fn(),
-    findOneAndUpdate: vi.fn(),
-    create: vi.fn(),
-    find: vi.fn(),
-    countDocuments: vi.fn(),
-    aggregate: vi.fn(),
-  },
-}));
-
-import User from "@/models/User";
-import { WorkLog } from "@/models/WorkLog";
-import LeaveRequest from "@/models/LeaveRequest";
-import Holiday from "@/models/Holiday";
-import Attendance from "@/models/Attendance";
-import AttendanceAuditLog from "@/models/AttendanceAuditLog";
-import WorkLogCorrectionRequest from "@/models/WorkLogCorrectionRequest";
 import { notificationService } from "@/services/notificationService";
+
+const EMP_1 = "11111111-1111-4111-8111-111111111101";
+const EMP_2 = "11111111-1111-4111-8111-111111111102";
+const EMP_3 = "11111111-1111-4111-8111-111111111103";
+const EMP_4 = "11111111-1111-4111-8111-111111111104";
+const ADM_1 = "22222222-2222-4222-8222-222222222201";
+const SA_1 = "33333333-3333-4333-8333-333333333301";
+const TASK_1 = "55555555-5555-4555-8555-555555555501";
+const TASK_2 = "55555555-5555-4555-8555-555555555502";
+const WL_1 = "66666666-6666-4666-8666-666666666601";
+const WL_2 = "66666666-6666-4666-8666-666666666602";
+const ATT_1 = "77777777-7777-4777-8777-777777777701";
+const AUD_1 = "88888888-8888-4888-8888-888888888801";
+const CORR_1 = "99999999-9999-4999-8999-999999999901";
+const CORR_2 = "99999999-9999-4999-8999-999999999902";
 
 describe("Worklog, Automatic Leave & Correction Request System", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockPrisma.$queryRaw.mockResolvedValue([]);
+    mockPrisma.workLogCorrectionRequest.groupBy.mockResolvedValue([]);
   });
 
   // =========================================================================
@@ -116,30 +114,26 @@ describe("Worklog, Automatic Leave & Correction Request System", () => {
   // =========================================================================
   describe("IST Timezone & Midnight Boundary Handling", () => {
     it("16a. Converts UTC instants around IST midnight accurately to IST dates", () => {
-      // 18:29:59.999 UTC on Dec 4 = 23:59:59.999 IST on Dec 4
       const beforeIstMidnight = new Date("2026-12-04T18:29:59.999Z");
       expect(getISTDateKey(beforeIstMidnight)).toBe("2026-12-04");
 
-      // 18:30:00.000 UTC on Dec 4 = 00:00:00.000 IST on Dec 5
       const atIstMidnight = new Date("2026-12-04T18:30:00.000Z");
       expect(getISTDateKey(atIstMidnight)).toBe("2026-12-05");
       expect(getISTTodayDateKey(atIstMidnight)).toBe("2026-12-05");
       expect(getISTYesterdayDateKey(atIstMidnight)).toBe("2026-12-04");
 
-      // Bounds in UTC for 2026-12-05 IST
       const bounds = getISTDayBoundsInUTC("2026-12-05");
       expect(bounds.startUtc.toISOString()).toBe("2026-12-04T18:30:00.000Z");
       expect(bounds.endUtcInclusive.toISOString()).toBe("2026-12-05T18:29:59.999Z");
       expect(bounds.endUtcExclusive.toISOString()).toBe("2026-12-05T18:30:00.000Z");
 
-      // Day closure checks
       expect(isISTDayClosed("2026-12-04", beforeIstMidnight)).toBe(false);
       expect(isISTDayClosed("2026-12-04", atIstMidnight)).toBe(true);
       expect(isISTDayClosed("2026-12-05", atIstMidnight)).toBe(false);
     });
 
     it("16b. Formats UTC timestamps in Asia/Kolkata (IST) reliably", () => {
-      const utcInstant = "2026-12-04T19:00:00.000Z"; // 00:30 AM IST on 05 Dec 2026
+      const utcInstant = "2026-12-04T19:00:00.000Z";
       const formatted = formatISTDateTime(utcInstant);
       expect(formatted).toContain("05");
       expect(formatted).toContain("Dec");
@@ -151,95 +145,114 @@ describe("Worklog, Automatic Leave & Correction Request System", () => {
   // 1, 2, 3. Daily Worklog Submission, Duplicate Prevention & Multiple Activities
   // =========================================================================
   describe("Daily Worklog Submission & One-Day IST Restriction", () => {
-    const fixedNow = new Date("2026-12-05T12:00:00.000Z"); // 2026-12-05 17:30 IST (Saturday)
+    const fixedNow = new Date("2026-12-05T12:00:00.000Z");
 
     it("1 & 3. Employee submits today's worklog with multiple activities and marks attendance PRESENT", async () => {
-      vi.mocked(User.findById).mockReturnValue(
-        makeLeanQuery({
-          _id: "emp-1",
-          name: "Asha Rao",
-          employeeId: "EMP-0001",
-          department: "Editing",
-          isActive: true,
-        })
-      );
-      vi.mocked(LeaveRequest.findOne).mockReturnValue(makeLeanQuery(null));
-      vi.mocked(WorkLog.findOne).mockReturnValue(makeLeanQuery(null));
-      vi.mocked(WorkLog.create).mockResolvedValue({ _id: "wl-1" } as any);
-      vi.mocked(Attendance.findOne).mockReturnValue(makeLeanQuery(null));
-      vi.mocked(Attendance.findOneAndUpdate).mockReturnValue(
-        makeLeanQuery({ _id: "att-1", status: "PRESENT" })
-      );
-      vi.mocked(AttendanceAuditLog.create).mockResolvedValue({ _id: "aud-1" } as any);
-      vi.mocked(WorkLog.findById).mockReturnValue(
-        makeLeanQuery({
-          _id: "wl-1",
-          dateKey: "2026-12-05",
-          activities: [
-            { title: "Cut trailer v2", status: "COMPLETED", task: "task-1" },
-            { title: "Color grade reel", status: "WORKING", task: "task-2" },
-          ],
-          summary: "Cut trailer v2; Color grade reel",
-        })
-      );
+      mockPrisma.user.findUnique.mockResolvedValue({
+        id: EMP_1,
+        name: "Asha Rao",
+        employeeId: "EMP-0001",
+        department: "Editing",
+        isActive: true,
+      });
+      mockPrisma.leaveRequest.findFirst.mockResolvedValue(null);
+      mockPrisma.workLog.findFirst.mockResolvedValue(null);
+      mockPrisma.attendance.findUnique.mockResolvedValue(null);
+      mockPrisma.attendance.upsert.mockResolvedValue({
+        id: ATT_1,
+        status: "PRESENT",
+      });
+      mockPrisma.attendanceAuditLog.create.mockResolvedValue({ id: AUD_1 });
+      mockPrisma.workLog.create.mockResolvedValue({
+        id: WL_1,
+        employeeId: EMP_1,
+        date: new Date("2026-12-05T00:00:00.000Z"),
+        dateKey: "2026-12-05",
+        summary: "Cut trailer v2\nColor grade reel",
+        source: "MANUAL",
+        submittedAt: fixedNow,
+        lastUpdatedAt: fixedNow,
+        employee: { id: EMP_1, name: "Asha Rao", employeeId: "EMP-0001" },
+        tasks: [{ taskId: TASK_1 }, { taskId: TASK_2 }],
+        activities: [
+          { title: "Cut trailer v2", description: "", taskId: TASK_1, status: "COMPLETED", sortOrder: 0 },
+          { title: "Color grade reel", description: "", taskId: TASK_2, status: "WORKING", sortOrder: 1 },
+        ],
+      });
 
       const saved = await workLogService.createDailyWorkLog(
         {
-          employee: "emp-1",
+          employee: EMP_1,
           activities: [
-            { title: "Cut trailer v2", status: "COMPLETED", task: "task-1" },
-            { title: "Color grade reel", status: "WORKING", task: "task-2" },
+            { title: "Cut trailer v2", status: "COMPLETED", task: TASK_1 },
+            { title: "Color grade reel", status: "WORKING", task: TASK_2 },
           ],
-          tasks: ["task-1"],
+          tasks: [TASK_1],
         },
         fixedNow
       );
 
       expect(saved).toBeDefined();
-      expect((saved as any).activities).toHaveLength(2);
-      expect(WorkLog.create).toHaveBeenCalledWith(
+      expect(saved!.activities).toHaveLength(2);
+      expect(saved!.tasks).toEqual([TASK_1, TASK_2]);
+      expect(mockPrisma.workLog.create).toHaveBeenCalledWith(
         expect.objectContaining({
-          employee: "emp-1",
-          dateKey: "2026-12-05",
-          source: "MANUAL",
-          tasks: ["task-1", "task-2"],
+          data: expect.objectContaining({
+            employeeId: EMP_1,
+            dateKey: "2026-12-05",
+            source: "MANUAL",
+            tasks: {
+              createMany: {
+                data: [{ taskId: TASK_1 }, { taskId: TASK_2 }],
+                skipDuplicates: true,
+              },
+            },
+          }),
         })
       );
-      expect(Attendance.findOneAndUpdate).toHaveBeenCalledWith(
-        { employee: "emp-1", dateKey: "2026-12-05" },
+      expect(mockPrisma.attendance.upsert).toHaveBeenCalledWith(
         expect.objectContaining({
-          $set: expect.objectContaining({
+          where: {
+            employeeId_dateKey: { employeeId: EMP_1, dateKey: "2026-12-05" },
+          },
+          create: expect.objectContaining({
             status: "PRESENT",
             source: "WORKLOG_SUBMISSION",
           }),
-        }),
-        expect.anything()
+        })
       );
     });
 
     it("2. Duplicate daily worklog submission is rejected", async () => {
-      vi.mocked(User.findById).mockReturnValue(
-        makeLeanQuery({ _id: "emp-1", name: "Asha", isActive: true })
-      );
-      vi.mocked(LeaveRequest.findOne).mockReturnValue(makeLeanQuery(null));
-      vi.mocked(WorkLog.findOne).mockReturnValue(
-        makeLeanQuery({ _id: "wl-existing", dateKey: "2026-12-05" })
-      );
+      mockPrisma.user.findUnique.mockResolvedValue({
+        id: EMP_1,
+        name: "Asha",
+        isActive: true,
+      });
+      mockPrisma.leaveRequest.findFirst.mockResolvedValue(null);
+      mockPrisma.workLog.findFirst.mockResolvedValue({
+        id: WL_1,
+        dateKey: "2026-12-05",
+      });
 
       await expect(
         workLogService.createDailyWorkLog(
-          { employee: "emp-1", summary: "Second entry today" },
+          { employee: EMP_1, summary: "Second entry today" },
           fixedNow
         )
       ).rejects.toThrow(/Duplicate worklog/i);
 
-      expect(WorkLog.create).not.toHaveBeenCalled();
+      expect(mockPrisma.workLog.create).not.toHaveBeenCalled();
     });
 
     it("Rejects normal worklog submission for a different date (past or future)", async () => {
       await expect(
         workLogService.createDailyWorkLog(
-          { employee: "emp-1", date: "2026-12-04", summary: "Trying backfill directly" },
+          {
+            employee: EMP_1,
+            date: "2026-12-04",
+            summary: "Trying backfill directly",
+          },
           fixedNow
         )
       ).rejects.toThrow(/correction request/i);
@@ -250,100 +263,97 @@ describe("Worklog, Automatic Leave & Correction Request System", () => {
   // 4, 5, 6, 7, 8. Automatic Leave Marking Job
   // =========================================================================
   describe("Automatic End-of-Day IST Leave Marking", () => {
-    // 2026-12-06 00:05 IST = Sunday early morning; yesterday in IST is Saturday 2026-12-05
     const afterSaturdayClosed = new Date("2026-12-05T18:35:00.000Z");
 
     it("Does NOT mark employees as Leave while the IST day is still in progress", async () => {
-      const midDayDec5 = new Date("2026-12-05T10:00:00.000Z"); // 15:30 IST on Dec 5
+      const midDayDec5 = new Date("2026-12-05T10:00:00.000Z");
       const result = await attendanceService.markAutomaticLeaveForDate({
         targetDateKey: "2026-12-05",
         now: midDayDec5,
       });
       expect(result.skipped).toBe(true);
       expect(result.skipReason).toMatch(/has not closed/i);
-      expect(Attendance.create).not.toHaveBeenCalled();
+      expect(mockPrisma.attendance.create).not.toHaveBeenCalled();
     });
 
     it("4, 5, 7. Marks employee without worklog as LEAVE, preserves employee with worklog, excludes inactive", async () => {
-      vi.mocked(Holiday.findOne).mockReturnValue(makeLeanQuery(null));
-      // Active query filters isActive: true
-      vi.mocked(User.find).mockReturnValue(
-        makeLeanQuery([
-          {
-            _id: "emp-missing",
-            name: "No Log Employee",
-            employeeId: "EMP-0002",
-            department: "Sound",
-            role: "EMPLOYEE",
-            joiningDate: new Date("2025-01-01T00:00:00.000Z"),
-          },
-          {
-            _id: "emp-submitted",
-            name: "Submitted Employee",
-            employeeId: "EMP-0003",
-            department: "Editing",
-            role: "EMPLOYEE",
-            joiningDate: new Date("2025-01-01T00:00:00.000Z"),
-          },
-          {
-            _id: "emp-not-joined-yet",
-            name: "Future Joiner",
-            employeeId: "EMP-0004",
-            department: "Editing",
-            role: "EMPLOYEE",
-            joiningDate: new Date("2026-12-10T00:00:00.000Z"),
-          },
-        ])
-      );
+      mockPrisma.holiday.findFirst.mockResolvedValue(null);
+      mockPrisma.user.findMany.mockResolvedValue([
+        {
+          id: EMP_2,
+          name: "No Log Employee",
+          employeeId: "EMP-0002",
+          department: "Sound",
+          role: "EMPLOYEE",
+          joiningDate: new Date("2025-01-01T00:00:00.000Z"),
+        },
+        {
+          id: EMP_3,
+          name: "Submitted Employee",
+          employeeId: "EMP-0003",
+          department: "Editing",
+          role: "EMPLOYEE",
+          joiningDate: new Date("2025-01-01T00:00:00.000Z"),
+        },
+        {
+          id: EMP_4,
+          name: "Future Joiner",
+          employeeId: "EMP-0004",
+          department: "Editing",
+          role: "EMPLOYEE",
+          joiningDate: new Date("2026-12-10T00:00:00.000Z"),
+        },
+      ]);
 
-      vi.mocked(Attendance.findOne).mockReturnValue(makeLeanQuery(null));
-      vi.mocked(WorkLog.findOne)
-        .mockReturnValueOnce(makeLeanQuery(null)) // emp-missing has no log
-        .mockReturnValueOnce(makeLeanQuery({ _id: "wl-ok", source: "MANUAL" })); // emp-submitted has log
-      vi.mocked(LeaveRequest.findOne).mockReturnValue(makeLeanQuery(null));
-      vi.mocked(Attendance.create).mockResolvedValue({ _id: "att-new" } as any);
-      vi.mocked(AttendanceAuditLog.create).mockResolvedValue({ _id: "aud-new" } as any);
+      mockPrisma.attendance.findUnique.mockResolvedValue(null);
+      mockPrisma.workLog.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ id: WL_1, source: "MANUAL" });
+      mockPrisma.leaveRequest.findFirst.mockResolvedValue(null);
+      mockPrisma.attendance.create.mockResolvedValue({ id: ATT_1 });
+      mockPrisma.attendanceAuditLog.create.mockResolvedValue({ id: AUD_1 });
 
       const result = await attendanceService.markAutomaticLeaveForDate({
         targetDateKey: "2026-12-05",
         now: afterSaturdayClosed,
       });
 
-      // Only active employees who already joined are evaluated (2 instead of 3)
-      expect(User.find).toHaveBeenCalledWith(
-        expect.objectContaining({ isActive: true })
+      expect(mockPrisma.user.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ isActive: true }),
+        })
       );
       expect(result.evaluatedEmployees).toBe(2);
       expect(result.markedLeaveCount).toBe(1);
       expect(result.presentWorklogCount).toBe(1);
 
-      expect(Attendance.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          employee: "emp-missing",
+      expect(mockPrisma.attendance.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          employeeId: EMP_2,
           dateKey: "2026-12-05",
           status: "LEAVE",
           source: "AUTO_WORKLOG_MISSING",
-        })
-      );
-      expect(AttendanceAuditLog.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          employee: "emp-missing",
+        }),
+      });
+      expect(mockPrisma.attendanceAuditLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          employeeId: EMP_2,
           action: "AUTO_MARKED_LEAVE",
+          actorId: null,
           previousStatus: "NONE",
           newStatus: "LEAVE",
-        })
-      );
+        }),
+      });
       expect(notificationService.create).toHaveBeenCalledWith(
         expect.objectContaining({
-          recipient: "emp-missing",
+          recipient: EMP_2,
           type: "AUTO_LEAVE_MARKED",
-          dedupeKey: "auto-leave:emp-missing:2026-12-05",
+          dedupeKey: `auto-leave:${EMP_2}:2026-12-05`,
         })
       );
     });
 
     it("6. Excludes Sundays and company holidays from automatic leave marking", async () => {
-      // 2026-12-06 is Sunday; check after 2026-12-06 closes (Dec 7 IST)
       const afterSundayClosed = new Date("2026-12-06T18:35:00.000Z");
       const sundayRes = await attendanceService.markAutomaticLeaveForDate({
         targetDateKey: "2026-12-06",
@@ -352,38 +362,29 @@ describe("Worklog, Automatic Leave & Correction Request System", () => {
       expect(sundayRes.skipped).toBe(true);
       expect(sundayRes.skipReason).toMatch(/Sunday/i);
 
-      // 2026-12-05 has a Holiday record
-      vi.mocked(Holiday.findOne).mockReturnValue(
-        makeLeanQuery({ _id: "hol-1", title: "Annual Day", type: "PUBLIC" })
-      );
+      mockPrisma.holiday.findFirst.mockResolvedValue({
+        id: "hol-1",
+        title: "Annual Day",
+      });
       const holidayRes = await attendanceService.markAutomaticLeaveForDate({
         targetDateKey: "2026-12-05",
         now: afterSaturdayClosed,
       });
       expect(holidayRes.skipped).toBe(true);
       expect(holidayRes.skipReason).toMatch(/holiday/i);
-      expect(Attendance.create).not.toHaveBeenCalled();
+      expect(mockPrisma.attendance.create).not.toHaveBeenCalled();
     });
 
     it("8. Re-running automatic marking job is idempotent and creates no duplicates", async () => {
-      vi.mocked(Holiday.findOne).mockReturnValue(makeLeanQuery(null));
-      vi.mocked(User.find).mockReturnValue(
-        makeLeanQuery([
-          {
-            _id: "emp-missing",
-            name: "No Log Employee",
-            role: "EMPLOYEE",
-          },
-        ])
-      );
-      // Existing authoritative attendance record already exists from first job run
-      vi.mocked(Attendance.findOne).mockReturnValue(
-        makeLeanQuery({
-          _id: "att-1",
-          status: "LEAVE",
-          source: "AUTO_WORKLOG_MISSING",
-        })
-      );
+      mockPrisma.holiday.findFirst.mockResolvedValue(null);
+      mockPrisma.user.findMany.mockResolvedValue([
+        { id: EMP_2, name: "No Log Employee", role: "EMPLOYEE" },
+      ]);
+      mockPrisma.attendance.findUnique.mockResolvedValue({
+        id: ATT_1,
+        status: "LEAVE",
+        source: "AUTO_WORKLOG_MISSING",
+      });
 
       const rerunResult = await attendanceService.markAutomaticLeaveForDate({
         targetDateKey: "2026-12-05",
@@ -392,7 +393,7 @@ describe("Worklog, Automatic Leave & Correction Request System", () => {
 
       expect(rerunResult.markedLeaveCount).toBe(0);
       expect(rerunResult.alreadyRecordedCount).toBe(1);
-      expect(Attendance.create).not.toHaveBeenCalled();
+      expect(mockPrisma.attendance.create).not.toHaveBeenCalled();
       expect(notificationService.create).not.toHaveBeenCalled();
     });
   });
@@ -401,35 +402,39 @@ describe("Worklog, Automatic Leave & Correction Request System", () => {
   // 9, 10, 11, 12, 13, 14. Correction Request Lifecycle & Audit Integrity
   // =========================================================================
   describe("Worklog Correction Requests & Approval Workflow", () => {
-    const nowDec6 = new Date("2026-12-06T06:00:00.000Z"); // 2026-12-06 11:30 IST
+    const nowDec6 = new Date("2026-12-06T06:00:00.000Z");
 
     it("9. Employee submits a correction request for a missed past working day", async () => {
-      vi.mocked(User.findById).mockReturnValue(
-        makeLeanQuery({
-          _id: "emp-1",
-          name: "Asha Rao",
-          employeeId: "EMP-0001",
-          role: "EMPLOYEE",
-          department: "Editing",
-          isActive: true,
-        })
-      );
-      vi.mocked(Holiday.findOne).mockReturnValue(makeLeanQuery(null));
-      vi.mocked(LeaveRequest.findOne).mockReturnValue(makeLeanQuery(null));
-      vi.mocked(WorkLog.findOne).mockReturnValue(makeLeanQuery(null));
-      vi.mocked(WorkLogCorrectionRequest.findOne).mockReturnValue(makeLeanQuery(null));
-      vi.mocked(Attendance.findOne).mockReturnValue(
-        makeLeanQuery({ _id: "att-1", status: "LEAVE", source: "AUTO_WORKLOG_MISSING" })
-      );
-      vi.mocked(WorkLogCorrectionRequest.create).mockResolvedValue({
-        _id: "corr-1",
+      mockPrisma.user.findUnique.mockResolvedValue({
+        id: EMP_1,
+        name: "Asha Rao",
+        employeeId: "EMP-0001",
+        role: "EMPLOYEE",
+        department: "Editing",
+        isActive: true,
+      });
+      mockPrisma.holiday.findFirst.mockResolvedValue(null);
+      mockPrisma.leaveRequest.findFirst.mockResolvedValue(null);
+      mockPrisma.workLog.findFirst.mockResolvedValue(null);
+      mockPrisma.workLogCorrectionRequest.findFirst.mockResolvedValue(null);
+      mockPrisma.attendance.findUnique.mockResolvedValue({
+        status: "LEAVE",
+      });
+      mockPrisma.workLogCorrectionRequest.create.mockResolvedValue({
+        id: CORR_1,
+        employeeId: EMP_1,
+        employeeName: "Asha Rao",
+        employeeRole: "EMPLOYEE",
         status: "PENDING",
         dateKey: "2026-12-05",
-        toObject: () => ({ _id: "corr-1", status: "PENDING", dateKey: "2026-12-05" }),
-      } as any);
-      vi.mocked(User.find).mockReturnValue(
-        makeLeanQuery([{ _id: "adm-1" }, { _id: "sa-1" }])
-      );
+        attendanceStatusAtRequest: "LEAVE",
+        tasks: [],
+        activities: [],
+      });
+      mockPrisma.user.findMany.mockResolvedValue([
+        { id: ADM_1 },
+        { id: SA_1 },
+      ]);
 
       const created = await correctionRequestService.createRequest(
         {
@@ -437,17 +442,20 @@ describe("Worklog, Automatic Leave & Correction Request System", () => {
           reason: "On outdoor client shoot with no internet",
           workPerformed: "Completed outdoor B-roll coverage for brand film",
         },
-        { id: "emp-1", role: "EMPLOYEE" },
+        { id: EMP_1, role: "EMPLOYEE" },
         nowDec6
       );
 
-      expect(created.status).toBe("PENDING");
-      expect(WorkLogCorrectionRequest.create).toHaveBeenCalledWith(
+      expect(created).not.toBeNull();
+      expect(created!.status).toBe("PENDING");
+      expect(mockPrisma.workLogCorrectionRequest.create).toHaveBeenCalledWith(
         expect.objectContaining({
-          employee: "emp-1",
-          dateKey: "2026-12-05",
-          attendanceStatusAtRequest: "LEAVE",
-          status: "PENDING",
+          data: expect.objectContaining({
+            employeeId: EMP_1,
+            dateKey: "2026-12-05",
+            attendanceStatusAtRequest: "LEAVE",
+            status: "PENDING",
+          }),
         })
       );
       expect(notificationService.create).toHaveBeenCalledTimes(2);
@@ -455,57 +463,62 @@ describe("Worklog, Automatic Leave & Correction Request System", () => {
 
     it("10. Employee cannot approve their own correction request", async () => {
       expect(can("EMPLOYEE", "REVIEW_CORRECTION_REQUEST")).toBe(false);
-      expect(canReviewCorrectionOf("EMPLOYEE", "emp-1", "emp-1", "EMPLOYEE")).toBe(false);
-      expect(canReviewCorrectionOf("ADMIN", "adm-1", "adm-1", "ADMIN")).toBe(false);
-
-      vi.mocked(WorkLogCorrectionRequest.findById).mockReturnValue(
-        makeLeanQuery({
-          _id: "corr-1",
-          employee: "emp-1",
-          employeeRole: "EMPLOYEE",
-          status: "PENDING",
-          dateKey: "2026-12-05",
-        })
+      expect(canReviewCorrectionOf("EMPLOYEE", EMP_1, EMP_1, "EMPLOYEE")).toBe(
+        false
       );
+      expect(canReviewCorrectionOf("ADMIN", ADM_1, ADM_1, "ADMIN")).toBe(false);
+
+      mockPrisma.workLogCorrectionRequest.findUnique.mockResolvedValue({
+        id: CORR_1,
+        employeeId: EMP_1,
+        employeeRole: "EMPLOYEE",
+        status: "PENDING",
+        dateKey: "2026-12-05",
+        tasks: [],
+        activities: [],
+      });
 
       await expect(
         correctionRequestService.reviewRequest(
-          "corr-1",
+          CORR_1,
           { status: "APPROVED" },
-          { id: "emp-1", name: "Asha", role: "EMPLOYEE" }
+          { id: EMP_1, name: "Asha", role: "EMPLOYEE" }
         )
       ).rejects.toThrow(/FORBIDDEN/);
 
-      // Even an Admin cannot self-approve their own correction request
-      vi.mocked(WorkLogCorrectionRequest.findById).mockReturnValue(
-        makeLeanQuery({
-          _id: "corr-adm",
-          employee: "adm-1",
-          employeeRole: "ADMIN",
-          status: "PENDING",
-          dateKey: "2026-12-05",
-        })
-      );
+      mockPrisma.workLogCorrectionRequest.findUnique.mockResolvedValue({
+        id: CORR_2,
+        employeeId: ADM_1,
+        employeeRole: "ADMIN",
+        status: "PENDING",
+        dateKey: "2026-12-05",
+        tasks: [],
+        activities: [],
+      });
 
       await expect(
         correctionRequestService.reviewRequest(
-          "corr-adm",
+          CORR_2,
           { status: "APPROVED" },
-          { id: "adm-1", name: "Admin One", role: "ADMIN" }
+          { id: ADM_1, name: "Admin One", role: "ADMIN" }
         )
       ).rejects.toThrow(/FORBIDDEN/);
     });
 
     it("11. Duplicate correction requests for the same employee and date are rejected", async () => {
-      vi.mocked(User.findById).mockReturnValue(
-        makeLeanQuery({ _id: "emp-1", name: "Asha", role: "EMPLOYEE", isActive: true })
-      );
-      vi.mocked(Holiday.findOne).mockReturnValue(makeLeanQuery(null));
-      vi.mocked(LeaveRequest.findOne).mockReturnValue(makeLeanQuery(null));
-      vi.mocked(WorkLog.findOne).mockReturnValue(makeLeanQuery(null));
-      vi.mocked(WorkLogCorrectionRequest.findOne).mockReturnValue(
-        makeLeanQuery({ _id: "corr-existing", status: "PENDING" })
-      );
+      mockPrisma.user.findUnique.mockResolvedValue({
+        id: EMP_1,
+        name: "Asha",
+        role: "EMPLOYEE",
+        isActive: true,
+      });
+      mockPrisma.holiday.findFirst.mockResolvedValue(null);
+      mockPrisma.leaveRequest.findFirst.mockResolvedValue(null);
+      mockPrisma.workLog.findFirst.mockResolvedValue(null);
+      mockPrisma.workLogCorrectionRequest.findFirst.mockResolvedValue({
+        id: CORR_1,
+        status: "PENDING",
+      });
 
       await expect(
         correctionRequestService.createRequest(
@@ -514,149 +527,223 @@ describe("Worklog, Automatic Leave & Correction Request System", () => {
             reason: "Forgot to submit before midnight",
             workPerformed: "Edited footage all day",
           },
-          { id: "emp-1", role: "EMPLOYEE" },
+          { id: EMP_1, role: "EMPLOYEE" },
           nowDec6
         )
       ).rejects.toThrow(/already exists/i);
     });
 
     it("12 & 13. Admin approves correction -> creates WorkLog, marks attendance PRESENT, preserves original Leave audit log", async () => {
-      vi.mocked(WorkLogCorrectionRequest.findById).mockReturnValue(
-        makeLeanQuery({
-          _id: "corr-1",
-          employee: "emp-1",
-          employeeName: "Asha Rao",
-          employeeRole: "EMPLOYEE",
-          department: "Editing",
-          date: new Date("2026-12-05T00:00:00.000Z"),
-          dateKey: "2026-12-05",
-          reason: "On shoot",
-          workPerformed: "Captured outdoor shoot footage",
-          tasks: [],
-          activities: [],
-          attendanceStatusAtRequest: "LEAVE",
-          status: "PENDING",
-        })
-      );
+      mockPrisma.workLogCorrectionRequest.findUnique.mockResolvedValue({
+        id: CORR_1,
+        employeeId: EMP_1,
+        employeeName: "Asha Rao",
+        employeeRole: "EMPLOYEE",
+        department: "Editing",
+        date: new Date("2026-12-05T00:00:00.000Z"),
+        dateKey: "2026-12-05",
+        reason: "On shoot",
+        workPerformed: "Captured outdoor shoot footage",
+        tasks: [],
+        activities: [],
+        attendanceStatusAtRequest: "LEAVE",
+        status: "PENDING",
+      });
 
-      vi.mocked(User.findById).mockReturnValue(
-        makeLeanQuery({
-          _id: "emp-1",
-          name: "Asha Rao",
-          employeeId: "EMP-0001",
-          department: "Editing",
-          isActive: true,
-        })
-      );
-      vi.mocked(WorkLog.findOne).mockReturnValue(makeLeanQuery(null));
-      vi.mocked(WorkLog.create).mockResolvedValue({ _id: "wl-created" } as any);
-      vi.mocked(Attendance.findOne).mockReturnValue(
-        makeLeanQuery({ _id: "att-1", status: "LEAVE", source: "AUTO_WORKLOG_MISSING" })
-      );
-      vi.mocked(Attendance.findOneAndUpdate).mockReturnValue(
-        makeLeanQuery({ _id: "att-1", status: "PRESENT", source: "CORRECTION_APPROVAL" })
-      );
-      vi.mocked(AttendanceAuditLog.create).mockResolvedValue({ _id: "aud-2" } as any);
-      vi.mocked(WorkLogCorrectionRequest.findOneAndUpdate).mockReturnValue(
-        makeLeanQuery({ _id: "corr-1", status: "APPROVED", createdWorkLog: "wl-created" })
-      );
+      mockPrisma.workLogCorrectionRequest.updateMany.mockResolvedValue({ count: 1 });
+      mockPrisma.user.findUnique.mockResolvedValue({
+        id: EMP_1,
+        name: "Asha Rao",
+        employeeId: "EMP-0001",
+        department: "Editing",
+        isActive: true,
+      });
+      mockPrisma.workLog.findFirst.mockResolvedValue(null);
+      mockPrisma.workLog.create.mockResolvedValue({ id: WL_2 });
+      mockPrisma.attendance.findUnique.mockResolvedValue({
+        status: "LEAVE",
+      });
+      mockPrisma.attendance.upsert.mockResolvedValue({
+        id: ATT_1,
+        status: "PRESENT",
+        source: "CORRECTION_APPROVAL",
+      });
+      mockPrisma.attendanceAuditLog.create.mockResolvedValue({ id: AUD_1 });
+      mockPrisma.workLogCorrectionRequest.update.mockResolvedValue({
+        id: CORR_1,
+        employeeId: EMP_1,
+        status: "APPROVED",
+        createdWorkLogId: WL_2,
+        tasks: [],
+        activities: [],
+      });
 
       const reviewed = await correctionRequestService.reviewRequest(
-        "corr-1",
+        CORR_1,
         { status: "APPROVED", reviewRemarks: "Verified with shoot log" },
-        { id: "adm-1", name: "Studio Admin", role: "ADMIN" },
+        { id: ADM_1, name: "Studio Admin", role: "ADMIN" },
         nowDec6
       );
 
-      expect((reviewed as any).status).toBe("APPROVED");
-      expect(WorkLog.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          employee: "emp-1",
+      expect(reviewed!.status).toBe("APPROVED");
+      expect(mockPrisma.workLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          employeeId: EMP_1,
           dateKey: "2026-12-05",
           source: "CORRECTION_REQUEST",
-          correctionRequest: "corr-1",
-        })
-      );
-      expect(Attendance.findOneAndUpdate).toHaveBeenCalledWith(
-        { employee: "emp-1", dateKey: "2026-12-05" },
+          correctionRequestId: CORR_1,
+        }),
+      });
+      expect(mockPrisma.attendance.upsert).toHaveBeenCalledWith(
         expect.objectContaining({
-          $set: expect.objectContaining({
+          where: {
+            employeeId_dateKey: { employeeId: EMP_1, dateKey: "2026-12-05" },
+          },
+          update: expect.objectContaining({
             status: "PRESENT",
             source: "CORRECTION_APPROVAL",
-            correctionRequest: "corr-1",
-            approvedBy: "adm-1",
+            correctionRequestId: CORR_1,
+            approvedById: ADM_1,
             approvedByName: "Studio Admin",
           }),
-        }),
-        expect.anything()
+        })
       );
-      // Original auto-leave audit record is preserved; new audit event appended
-      expect(AttendanceAuditLog.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          employee: "emp-1",
+      expect(mockPrisma.attendanceAuditLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          employeeId: EMP_1,
           action: "CORRECTION_APPROVED",
           previousStatus: "LEAVE",
           newStatus: "PRESENT",
-          actor: "adm-1",
-        })
-      );
+          actorId: ADM_1,
+        }),
+      });
       expect(notificationService.create).toHaveBeenCalledWith(
         expect.objectContaining({
-          recipient: "emp-1",
+          recipient: EMP_1,
           type: "WORKLOG_CORRECTION_APPROVED",
         })
       );
     });
 
     it("14. Rejected correction keeps original Leave status unchanged and records audit entry", async () => {
-      vi.mocked(WorkLogCorrectionRequest.findById).mockReturnValue(
-        makeLeanQuery({
-          _id: "corr-2",
-          employee: "emp-1",
+      mockPrisma.workLogCorrectionRequest.findUnique
+        .mockResolvedValueOnce({
+          id: CORR_2,
+          employeeId: EMP_1,
           employeeName: "Asha Rao",
           employeeRole: "EMPLOYEE",
           date: new Date("2026-12-05T00:00:00.000Z"),
           dateKey: "2026-12-05",
           attendanceStatusAtRequest: "LEAVE",
           status: "PENDING",
+          tasks: [],
+          activities: [],
         })
-      );
-      vi.mocked(WorkLogCorrectionRequest.findOneAndUpdate).mockReturnValue(
-        makeLeanQuery({
-          _id: "corr-2",
+        .mockResolvedValueOnce({
+          id: CORR_2,
+          employeeId: EMP_1,
           status: "REJECTED",
           reviewRemarks: "No supporting proof provided",
-        })
-      );
-      vi.mocked(Attendance.findOne).mockReturnValue(
-        makeLeanQuery({ _id: "att-1", status: "LEAVE", source: "AUTO_WORKLOG_MISSING" })
-      );
-      vi.mocked(AttendanceAuditLog.create).mockResolvedValue({ _id: "aud-3" } as any);
+          tasks: [],
+          activities: [],
+        });
+      mockPrisma.workLogCorrectionRequest.updateMany.mockResolvedValue({ count: 1 });
+      mockPrisma.attendance.findUnique.mockResolvedValue({
+        id: ATT_1,
+        status: "LEAVE",
+      });
+      mockPrisma.attendanceAuditLog.create.mockResolvedValue({ id: AUD_1 });
 
       const rejected = await correctionRequestService.reviewRequest(
-        "corr-2",
+        CORR_2,
         { status: "REJECTED", reviewRemarks: "No supporting proof provided" },
-        { id: "adm-1", name: "Studio Admin", role: "ADMIN" },
+        { id: ADM_1, name: "Studio Admin", role: "ADMIN" },
         nowDec6
       );
 
-      expect((rejected as any).status).toBe("REJECTED");
-      // Attendance must NOT be altered to PRESENT
-      expect(Attendance.findOneAndUpdate).not.toHaveBeenCalled();
-      expect(WorkLog.create).not.toHaveBeenCalled();
-      expect(AttendanceAuditLog.create).toHaveBeenCalledWith(
-        expect.objectContaining({
+      expect(rejected!.status).toBe("REJECTED");
+      expect(mockPrisma.attendance.upsert).not.toHaveBeenCalled();
+      expect(mockPrisma.workLog.create).not.toHaveBeenCalled();
+      expect(mockPrisma.attendanceAuditLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
           action: "CORRECTION_REJECTED",
           previousStatus: "LEAVE",
           newStatus: "LEAVE",
-        })
-      );
+        }),
+      });
       expect(notificationService.create).toHaveBeenCalledWith(
         expect.objectContaining({
-          recipient: "emp-1",
+          recipient: EMP_1,
           type: "WORKLOG_CORRECTION_REJECTED",
         })
       );
+    });
+
+    it("cancels a pending correction only with an atomic owner-and-status condition", async () => {
+      mockPrisma.workLogCorrectionRequest.findUnique
+        .mockResolvedValueOnce({
+          id: CORR_1,
+          employeeId: EMP_1,
+          status: "PENDING",
+        })
+        .mockResolvedValueOnce({
+          id: CORR_1,
+          employeeId: EMP_1,
+          status: "CANCELLED",
+          tasks: [],
+          activities: [],
+        });
+      mockPrisma.workLogCorrectionRequest.updateMany.mockResolvedValue({
+        count: 1,
+      });
+
+      const cancelled = await correctionRequestService.cancelRequest(
+        CORR_1,
+        EMP_1
+      );
+
+      expect(cancelled?.status).toBe("CANCELLED");
+      expect(mockPrisma.workLogCorrectionRequest.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: CORR_1,
+          employeeId: EMP_1,
+          status: "PENDING",
+        },
+        data: { status: "CANCELLED" },
+      });
+      expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not overwrite a correction changed after the initial pending check", async () => {
+      mockPrisma.workLogCorrectionRequest.findUnique
+        .mockResolvedValueOnce({
+          id: CORR_1,
+          employeeId: EMP_1,
+          status: "PENDING",
+        })
+        .mockResolvedValueOnce({
+          id: CORR_1,
+          employeeId: EMP_1,
+          status: "APPROVED",
+        });
+      mockPrisma.workLogCorrectionRequest.updateMany.mockResolvedValue({
+        count: 0,
+      });
+
+      await expect(
+        correctionRequestService.cancelRequest(CORR_1, EMP_1)
+      ).rejects.toThrow("INVALID_STATE: Only pending requests can be cancelled.");
+
+      expect(mockPrisma.workLogCorrectionRequest.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            id: CORR_1,
+            employeeId: EMP_1,
+            status: "PENDING",
+          }),
+        })
+      );
+      expect(mockPrisma.workLogCorrectionRequest.update).not.toHaveBeenCalled();
     });
   });
 
@@ -666,84 +753,114 @@ describe("Worklog, Automatic Leave & Correction Request System", () => {
   describe("RBAC Privacy & Recent Worklogs Scoping", () => {
     it("15a. Unauthorized employees cannot access recent team worklogs or another employee's attendance/corrections", async () => {
       await expect(
-        workLogService.getRecentByEmployee(
-          {},
-          { id: "emp-1", role: "EMPLOYEE" }
-        )
+        workLogService.getRecentByEmployee({}, { id: EMP_1, role: "EMPLOYEE" })
       ).rejects.toThrow("FORBIDDEN");
 
       await expect(
-        attendanceService.getAttendanceOverview({ requestingUserRole: "EMPLOYEE" })
+        attendanceService.getAttendanceOverview({
+          requestingUserRole: "EMPLOYEE",
+        })
       ).rejects.toThrow("FORBIDDEN");
 
-      vi.mocked(User.findById).mockReturnValue(
-        makeLeanQuery({ role: "EMPLOYEE" })
-      );
+      mockPrisma.user.findUnique.mockResolvedValue({ role: "EMPLOYEE" });
       const canAccess = await workLogService.assertCanAccessEmployee(
-        { id: "emp-1", role: "EMPLOYEE" },
-        "emp-2"
+        { id: EMP_1, role: "EMPLOYEE" },
+        EMP_2
       );
       expect(canAccess).toBe(false);
     });
 
     it("15b. Correction request listing scopes EMPLOYEE strictly to own records", async () => {
-      vi.mocked(WorkLogCorrectionRequest.find).mockReturnValue(makeLeanQuery([]));
-      vi.mocked(WorkLogCorrectionRequest.countDocuments).mockResolvedValue(0);
+      mockPrisma.workLogCorrectionRequest.findMany.mockResolvedValue([]);
+      mockPrisma.workLogCorrectionRequest.count.mockResolvedValue(0);
 
       await correctionRequestService.listRequests(
-        { employeeId: "emp-other" },
-        { id: "emp-1", role: "EMPLOYEE" }
+        { employeeId: EMP_2 },
+        { id: EMP_1, role: "EMPLOYEE" }
       );
 
-      expect(WorkLogCorrectionRequest.find).toHaveBeenCalledWith(
-        expect.objectContaining({ employee: "emp-1" })
+      expect(mockPrisma.workLogCorrectionRequest.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ employeeId: EMP_1 }),
+        })
       );
     });
 
     it("15c. Recent worklogs automatically aggregates one latest worklog per employee and sorts by activity", async () => {
-      vi.mocked(User.find).mockReturnValue(
-        makeLeanQuery([
-          { _id: "emp-a", name: "Alice", employeeId: "EMP-01", department: "Editing", role: "EMPLOYEE", isActive: true },
-          { _id: "emp-b", name: "Bob", employeeId: "EMP-02", department: "Sound", role: "EMPLOYEE", isActive: true },
-        ])
-      );
-      vi.mocked(WorkLog.aggregate).mockResolvedValue([
+      mockPrisma.user.findMany.mockResolvedValue([
         {
-          _id: "emp-a",
-          latestLog: {
-            _id: "wl-a",
-            date: new Date("2026-12-04T00:00:00.000Z"),
-            dateKey: "2026-12-04",
-            summary: "Alice work",
-            lastUpdatedAt: new Date("2026-12-04T12:00:00.000Z"),
-          },
+          id: EMP_1,
+          name: "Alice",
+          employeeId: "EMP-01",
+          department: "Editing",
+          role: "EMPLOYEE",
+          isActive: true,
         },
         {
-          _id: "emp-b",
-          latestLog: {
-            _id: "wl-b",
-            date: new Date("2026-12-05T00:00:00.000Z"),
-            dateKey: "2026-12-05",
-            summary: "Bob work (more recent)",
-            lastUpdatedAt: new Date("2026-12-05T15:00:00.000Z"),
-          },
+          id: EMP_2,
+          name: "Bob",
+          employeeId: "EMP-02",
+          department: "Sound",
+          role: "EMPLOYEE",
+          isActive: true,
         },
       ]);
-      vi.mocked(Attendance.find).mockReturnValue(makeLeanQuery([]));
+      mockPrisma.$queryRaw.mockResolvedValue([{ id: WL_1 }, { id: WL_2 }]);
+      mockPrisma.workLog.findMany.mockResolvedValue([
+        {
+          id: WL_1,
+          employeeId: EMP_1,
+          date: new Date("2026-12-04T00:00:00.000Z"),
+          dateKey: "2026-12-04",
+          summary: "Alice work",
+          lastUpdatedAt: new Date("2026-12-04T12:00:00.000Z"),
+          tasks: [],
+          activities: [],
+        },
+        {
+          id: WL_2,
+          employeeId: EMP_2,
+          date: new Date("2026-12-05T00:00:00.000Z"),
+          dateKey: "2026-12-05",
+          summary: "Bob work (more recent)",
+          lastUpdatedAt: new Date("2026-12-05T15:00:00.000Z"),
+          tasks: [],
+          activities: [],
+        },
+      ]);
+      mockPrisma.attendance.findMany.mockResolvedValue([]);
 
       const res = await workLogService.getRecentByEmployee(
         {},
-        { id: "adm-1", role: "ADMIN" }
+        { id: ADM_1, role: "ADMIN" }
       );
 
-      // Admin query scoped only to EMPLOYEE role
-      expect(User.find).toHaveBeenCalledWith(
-        expect.objectContaining({ role: { $in: ["EMPLOYEE"] } })
+      expect(mockPrisma.user.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ role: { in: ["EMPLOYEE"] } }),
+        })
       );
       expect(res.items).toHaveLength(2);
-      // Sorted by most recent activity first (Bob before Alice)
       expect(res.items[0].employee.name).toBe("Bob");
       expect(res.items[1].employee.name).toBe("Alice");
+    });
+  });
+
+  describe("Work-log deletion error handling", () => {
+    it("returns null only for Prisma record-not-found and propagates infrastructure failures", async () => {
+      mockPrisma.workLog.delete.mockRejectedValueOnce(
+        new Prisma.PrismaClientKnownRequestError("Record not found", {
+          code: "P2025",
+          clientVersion: "unit-test",
+        })
+      );
+
+      await expect(workLogService.delete(WL_1)).resolves.toBeNull();
+
+      const databaseError = new Error("Database connection lost");
+      mockPrisma.workLog.delete.mockRejectedValueOnce(databaseError);
+
+      await expect(workLogService.delete(WL_1)).rejects.toBe(databaseError);
     });
   });
 });

@@ -1,11 +1,12 @@
-import { connectDB } from "@/lib/db";
-import User from "@/models/User";
-import { WorkLog } from "@/models/WorkLog";
-import LeaveRequest from "@/models/LeaveRequest";
-import Holiday from "@/models/Holiday";
-import Attendance from "@/models/Attendance";
-import AttendanceAuditLog from "@/models/AttendanceAuditLog";
-import WorkLogCorrectionRequest from "@/models/WorkLogCorrectionRequest";
+import { prisma } from "@/lib/prisma";
+import type { Prisma } from "@/generated/prisma/client";
+import {
+  assertDistributedLockOwnedInTransaction,
+  renewDistributedLockInTransaction,
+  throwIfDistributedLockAborted,
+  type DistributedLockContext,
+} from "@/lib/distributedLock";
+import { isUniqueConstraintError, isValidUuid } from "@/lib/prisma-helpers";
 import { notificationService } from "@/services/notificationService";
 import type { UserRole } from "@/types";
 import {
@@ -17,6 +18,33 @@ import {
   isISTDayClosed,
   isSundayDateKey,
 } from "@/lib/timezone";
+
+const RECONCILIATION_LOCK_TTL_MS = 60_000;
+
+function assertReconciliationActive(context?: DistributedLockContext): void {
+  if (context) throwIfDistributedLockAborted(context);
+}
+
+async function inAttendanceReconciliationTransaction<T>(
+  context: DistributedLockContext | undefined,
+  operation: (tx: Prisma.TransactionClient) => Promise<T>
+): Promise<T> {
+  assertReconciliationActive(context);
+  return prisma.$transaction(async (tx) => {
+    if (context) await assertDistributedLockOwnedInTransaction(tx, context);
+    assertReconciliationActive(context);
+    const result = await operation(tx);
+    assertReconciliationActive(context);
+    if (context) {
+      await renewDistributedLockInTransaction(
+        tx,
+        context,
+        RECONCILIATION_LOCK_TTL_MS
+      );
+    }
+    return result;
+  });
+}
 
 export interface AutoLeaveResult {
   dateKey: string;
@@ -32,22 +60,16 @@ export interface AutoLeaveResult {
 export const attendanceService = {
   /**
    * Automatic end-of-day IST attendance marking job.
-   *
-   * Rules enforced:
-   * - Evaluates yesterday in Asia/Kolkata (IST) by default, or an explicit `targetDateKey`.
-   * - STRICTLY blocks marking while the target IST calendar day is still in progress.
-   * - Skips Sundays and company holidays (`Holiday`).
-   * - Evaluates only active employees (`isActive: true`, `role: EMPLOYEE | ADMIN`).
-   * - Respects `joiningDate` and `endDate` boundaries.
-   * - Never overwrites existing `WorkLog`, approved `LeaveRequest`, or authoritative `Attendance`.
-   * - Fully idempotent: safe to retry without duplicate Attendance, Audit, or Notification records.
    */
-  async markAutomaticLeaveForDate(options: {
-    targetDateKey?: string;
-    now?: Date;
-  } = {}): Promise<AutoLeaveResult> {
-    await connectDB();
-
+  async markAutomaticLeaveForDate(
+    options: {
+      targetDateKey?: string;
+      now?: Date;
+      lockContext?: DistributedLockContext;
+    } = {}
+  ): Promise<AutoLeaveResult> {
+    const lockContext = options.lockContext;
+    assertReconciliationActive(lockContext);
     const now = options.now ?? new Date();
     const dateKey = options.targetDateKey
       ? getISTDateKey(options.targetDateKey)
@@ -80,9 +102,13 @@ export const attendanceService = {
     }
 
     const bounds = getCanonicalDateBounds(dateKey);
-    const holiday = await Holiday.findOne({
-      date: { $gte: bounds.start, $lt: bounds.endExclusive },
-    }).lean();
+    const holiday = await prisma.holiday.findFirst({
+      where: {
+        date: { gte: bounds.start, lt: bounds.endExclusive },
+      },
+      select: { id: true, title: true },
+    });
+    assertReconciliationActive(lockContext);
 
     if (holiday) {
       return {
@@ -97,12 +123,23 @@ export const attendanceService = {
       };
     }
 
-    const activeUsers = await User.find({
-      isActive: true,
-      role: { $in: ["EMPLOYEE", "ADMIN"] },
-    })
-      .select("name email employeeId department role joiningDate endDate")
-      .lean();
+    const activeUsers = await prisma.user.findMany({
+      where: {
+        isActive: true,
+        role: { in: ["EMPLOYEE", "ADMIN"] },
+      },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        employeeId: true,
+        department: true,
+        role: true,
+        joiningDate: true,
+        endDate: true,
+      },
+    });
+    assertReconciliationActive(lockContext);
 
     let evaluatedEmployees = 0;
     let markedLeaveCount = 0;
@@ -111,30 +148,30 @@ export const attendanceService = {
     let presentWorklogCount = 0;
 
     for (const user of activeUsers) {
-      // Respect joiningDate (in IST)
-      if ((user as any).joiningDate) {
-        const joinKey = getISTDateKey((user as any).joiningDate);
+      assertReconciliationActive(lockContext);
+      if (user.joiningDate) {
+        const joinKey = getISTDateKey(user.joiningDate);
         if (dateKey < joinKey) {
           continue;
         }
       }
 
-      // Respect employment endDate (in IST)
-      if ((user as any).endDate) {
-        const endKey = getISTDateKey((user as any).endDate);
+      if (user.endDate) {
+        const endKey = getISTDateKey(user.endDate);
         if (dateKey > endKey) {
           continue;
         }
       }
 
       evaluatedEmployees++;
-      const userId = String((user as any)._id);
+      const userId = user.id;
 
-      // 1. Check authoritative existing Attendance record first (idempotent short-circuit)
-      const existingAttendance = await Attendance.findOne({
-        employee: userId,
-        dateKey,
-      }).lean();
+      // 1. Check authoritative existing Attendance record (idempotent short-circuit)
+      const existingAttendance = await prisma.attendance.findUnique({
+        where: { employeeId_dateKey: { employeeId: userId, dateKey } },
+        select: { id: true },
+      });
+      assertReconciliationActive(lockContext);
 
       if (existingAttendance) {
         alreadyRecordedCount++;
@@ -142,153 +179,189 @@ export const attendanceService = {
       }
 
       // 2. Check if employee submitted a WorkLog for dateKey
-      const existingWorkLog = await WorkLog.findOne({
-        employee: userId,
-        $or: [
-          { dateKey },
-          { date: { $gte: bounds.start, $lt: bounds.endExclusive } },
-        ],
-      }).lean();
+      const existingWorkLog = await prisma.workLog.findFirst({
+        where: {
+          employeeId: userId,
+          OR: [
+            { dateKey },
+            { date: { gte: bounds.start, lt: bounds.endExclusive } },
+          ],
+        },
+        select: { id: true, source: true },
+      });
+      assertReconciliationActive(lockContext);
 
       if (existingWorkLog) {
         presentWorklogCount++;
-        // Sync authoritative PRESENT attendance record safely
         try {
-          const att = await Attendance.create({
-            employee: userId,
-            employeeName: (user as any).name,
-            employeeCode: (user as any).employeeId || undefined,
-            department: (user as any).department || undefined,
-            date: bounds.start,
-            dateKey,
-            status: "PRESENT",
-            source:
-              (existingWorkLog as any).source === "CORRECTION_REQUEST"
-                ? "CORRECTION_APPROVAL"
-                : "WORKLOG_SUBMISSION",
-            workLog: existingWorkLog._id,
-            markedAt: now,
-            notes: "Verified worklog present during daily reconciliation",
+          await inAttendanceReconciliationTransaction(lockContext, async (tx) => {
+            const att = await tx.attendance.create({
+              data: {
+                employeeId: userId,
+                employeeName: user.name,
+                employeeCode: user.employeeId || null,
+                department: user.department || null,
+                date: bounds.start,
+                dateKey,
+                status: "PRESENT",
+                source:
+                  existingWorkLog.source === "CORRECTION_REQUEST"
+                    ? "CORRECTION_APPROVAL"
+                    : "WORKLOG_SUBMISSION",
+                workLogId: existingWorkLog.id,
+                markedAt: now,
+                notes: "Verified worklog present during daily reconciliation",
+              },
+            });
+            assertReconciliationActive(lockContext);
+
+            await tx.attendanceAuditLog.create({
+              data: {
+                attendanceId: att.id,
+                employeeId: userId,
+                employeeName: user.name,
+                date: bounds.start,
+                dateKey,
+                actorId: null,
+                actorName: "System (Auto Attendance)",
+                actorRole: "SYSTEM",
+                action: "WORKLOG_PRESENT",
+                source: "WORKLOG_SUBMISSION",
+                previousStatus: "NONE",
+                newStatus: "PRESENT",
+                reason: `Worklog verified for ${dateKey} (IST)`,
+                workLogId: existingWorkLog.id,
+                occurredAt: now,
+              },
+            });
+            assertReconciliationActive(lockContext);
           });
-          await AttendanceAuditLog.create({
-            attendance: att._id,
-            employee: userId,
-            employeeName: (user as any).name,
-            date: bounds.start,
-            dateKey,
-            actor: null,
-            actorName: "System (Auto Attendance)",
-            actorRole: "SYSTEM",
-            action: "WORKLOG_PRESENT",
-            source: "WORKLOG_SUBMISSION",
-            previousStatus: "NONE",
-            newStatus: "PRESENT",
-            reason: `Worklog verified for ${dateKey} (IST)`,
-            workLog: existingWorkLog._id,
-            occurredAt: now,
-          });
-        } catch (err: any) {
-          if (err?.code !== 11000) throw err;
+        } catch (err) {
+          if (!isUniqueConstraintError(err)) throw err;
         }
         continue;
       }
 
       // 3. Check if employee has an Approved LeaveRequest covering dateKey
-      const approvedLeave = await LeaveRequest.findOne({
-        requestedBy: userId,
-        status: "APPROVED",
-        leaveFrom: { $lt: bounds.endExclusive },
-        leaveTo: { $gte: bounds.start },
-      }).lean();
+      const approvedLeave = await prisma.leaveRequest.findFirst({
+        where: {
+          requestedById: userId,
+          status: "APPROVED",
+          leaveFrom: { lt: bounds.endExclusive },
+          leaveTo: { gte: bounds.start },
+        },
+        select: { id: true, reason: true },
+      });
+      assertReconciliationActive(lockContext);
 
       if (approvedLeave) {
         approvedLeaveCount++;
         try {
-          const att = await Attendance.create({
-            employee: userId,
-            employeeName: (user as any).name,
-            employeeCode: (user as any).employeeId || undefined,
-            department: (user as any).department || undefined,
-            date: bounds.start,
-            dateKey,
-            status: "LEAVE",
-            source: "APPROVED_LEAVE_REQUEST",
-            leaveRequest: approvedLeave._id,
-            markedAt: now,
-            notes: `Approved leave: ${approvedLeave.reason}`,
+          await inAttendanceReconciliationTransaction(lockContext, async (tx) => {
+            const att = await tx.attendance.create({
+              data: {
+                employeeId: userId,
+                employeeName: user.name,
+                employeeCode: user.employeeId || null,
+                department: user.department || null,
+                date: bounds.start,
+                dateKey,
+                status: "LEAVE",
+                source: "APPROVED_LEAVE_REQUEST",
+                leaveRequestId: approvedLeave.id,
+                markedAt: now,
+                notes: `Approved leave: ${approvedLeave.reason}`,
+              },
+            });
+            assertReconciliationActive(lockContext);
+
+            await tx.attendanceAuditLog.create({
+              data: {
+                attendanceId: att.id,
+                employeeId: userId,
+                employeeName: user.name,
+                date: bounds.start,
+                dateKey,
+                actorId: null,
+                actorName: "System (Auto Attendance)",
+                actorRole: "SYSTEM",
+                action: "LEAVE_APPROVED",
+                source: "APPROVED_LEAVE_REQUEST",
+                previousStatus: "NONE",
+                newStatus: "LEAVE",
+                reason: `Approved leave covering ${dateKey}`,
+                occurredAt: now,
+              },
+            });
+            assertReconciliationActive(lockContext);
           });
-          await AttendanceAuditLog.create({
-            attendance: att._id,
-            employee: userId,
-            employeeName: (user as any).name,
-            date: bounds.start,
-            dateKey,
-            actor: null,
-            actorName: "System (Auto Attendance)",
-            actorRole: "SYSTEM",
-            action: "LEAVE_APPROVED",
-            source: "APPROVED_LEAVE_REQUEST",
-            previousStatus: "NONE",
-            newStatus: "LEAVE",
-            reason: `Approved leave covering ${dateKey}`,
-            occurredAt: now,
-          });
-        } catch (err: any) {
-          if (err?.code !== 11000) throw err;
+        } catch (err) {
+          if (!isUniqueConstraintError(err)) throw err;
         }
         continue;
       }
 
       // 4. Missing WorkLog & no approved leave -> Automatically mark LEAVE
-      let createdAttendance;
+      let created = false;
       try {
-        createdAttendance = await Attendance.create({
-          employee: userId,
-          employeeName: (user as any).name,
-          employeeCode: (user as any).employeeId || undefined,
-          department: (user as any).department || undefined,
-          date: bounds.start,
-          dateKey,
-          status: "LEAVE",
-          source: "AUTO_WORKLOG_MISSING",
-          markedAt: now,
-          notes: `Automatically marked LEAVE — no worklog submitted for ${dateKey} (IST).`,
+        await inAttendanceReconciliationTransaction(lockContext, async (tx) => {
+          const att = await tx.attendance.create({
+            data: {
+              employeeId: userId,
+              employeeName: user.name,
+              employeeCode: user.employeeId || null,
+              department: user.department || null,
+              date: bounds.start,
+              dateKey,
+              status: "LEAVE",
+              source: "AUTO_WORKLOG_MISSING",
+              markedAt: now,
+              notes: `Automatically marked LEAVE — no worklog submitted for ${dateKey} (IST).`,
+            },
+          });
+          assertReconciliationActive(lockContext);
+
+          await tx.attendanceAuditLog.create({
+            data: {
+              attendanceId: att.id,
+              employeeId: userId,
+              employeeName: user.name,
+              date: bounds.start,
+              dateKey,
+              actorId: null,
+              actorName: "System (Auto Attendance)",
+              actorRole: "SYSTEM",
+              action: "AUTO_MARKED_LEAVE",
+              source: "AUTO_WORKLOG_MISSING",
+              previousStatus: "NONE",
+              newStatus: "LEAVE",
+              reason: `No worklog submitted by end of IST day ${dateKey}`,
+              occurredAt: now,
+            },
+          });
+          assertReconciliationActive(lockContext);
         });
-      } catch (err: any) {
-        if (err?.code === 11000) {
+        created = true;
+      } catch (err) {
+        if (isUniqueConstraintError(err)) {
           alreadyRecordedCount++;
           continue;
         }
         throw err;
       }
 
-      markedLeaveCount++;
-
-      await AttendanceAuditLog.create({
-        attendance: createdAttendance._id,
-        employee: userId,
-        employeeName: (user as any).name,
-        date: bounds.start,
-        dateKey,
-        actor: null,
-        actorName: "System (Auto Attendance)",
-        actorRole: "SYSTEM",
-        action: "AUTO_MARKED_LEAVE",
-        source: "AUTO_WORKLOG_MISSING",
-        previousStatus: "NONE",
-        newStatus: "LEAVE",
-        reason: `No worklog submitted by end of IST day ${dateKey}`,
-        occurredAt: now,
-      });
-
-      // Deduplicated notification so retries never send duplicates
-      await notificationService.create({
-        recipient: userId,
-        title: `Automatic Leave Marked (${dateKey})`,
-        message: `You did not submit a daily worklog for ${dateKey} (IST), so your attendance was automatically marked as LEAVE. If you worked on this day, please submit a Worklog Correction Request.`,
-        type: "AUTO_LEAVE_MARKED",
-        dedupeKey: `auto-leave:${userId}:${dateKey}`,
-      });
+      if (created) {
+        markedLeaveCount++;
+        assertReconciliationActive(lockContext);
+        await notificationService.create({
+          recipient: userId,
+          title: `Automatic Leave Marked (${dateKey})`,
+          message: `You did not submit a daily worklog for ${dateKey} (IST), so your attendance was automatically marked as LEAVE. If you worked on this day, please submit a Worklog Correction Request.`,
+          type: "AUTO_LEAVE_MARKED",
+          dedupeKey: `auto-leave:${userId}:${dateKey}`,
+        });
+        assertReconciliationActive(lockContext);
+      }
     }
 
     return {
@@ -304,7 +377,6 @@ export const attendanceService = {
 
   /**
    * Attendance overview for Admin & Super Admin dashboards (scoped by role).
-   * Uses IST calendar dates and bounds.
    */
   async getAttendanceOverview(options: {
     dateKey?: string;
@@ -312,11 +384,12 @@ export const attendanceService = {
     search?: string;
     requestingUserRole: UserRole;
   }) {
-    if (options.requestingUserRole !== "SUPER_ADMIN" && options.requestingUserRole !== "ADMIN") {
+    if (
+      options.requestingUserRole !== "SUPER_ADMIN" &&
+      options.requestingUserRole !== "ADMIN"
+    ) {
       throw new Error("FORBIDDEN");
     }
-
-    await connectDB();
 
     const dateKey = options.dateKey
       ? getISTDateKey(options.dateKey)
@@ -328,81 +401,105 @@ export const attendanceService = {
         ? ["ADMIN", "EMPLOYEE"]
         : ["EMPLOYEE"];
 
-    const userFilter: Record<string, any> = {
+    const userWhere: any = {
       isActive: true,
-      role: { $in: allowedRoles },
+      role: { in: allowedRoles },
     };
 
     if (options.department && options.department !== "ALL") {
-      userFilter.department = options.department;
+      userWhere.department = options.department;
     }
 
     if (options.search && options.search.trim()) {
       const s = options.search.trim();
-      userFilter.$or = [
-        { name: { $regex: s, $options: "i" } },
-        { employeeId: { $regex: s, $options: "i" } },
-        { email: { $regex: s, $options: "i" } },
+      userWhere.OR = [
+        { name: { contains: s, mode: "insensitive" } },
+        { employeeId: { contains: s, mode: "insensitive" } },
+        { email: { contains: s, mode: "insensitive" } },
       ];
     }
 
-    const users = await User.find(userFilter)
-      .select("name email employeeId department role joiningDate endDate")
-      .sort({ name: 1 })
-      .lean();
+    const users = await prisma.user.findMany({
+      where: userWhere,
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        employeeId: true,
+        department: true,
+        role: true,
+        joiningDate: true,
+        endDate: true,
+      },
+      orderBy: { name: "asc" },
+    });
 
-    const userIds = users.map((u: any) => u._id);
+    const userIds = users.map((u) => u.id);
 
-    const [attendances, workLogs, approvedLeaves, pendingCorrections, autoLeavesRecent] =
-      await Promise.all([
-        Attendance.find({
-          employee: { $in: userIds },
-          dateKey,
-        }).lean(),
-        WorkLog.find({
-          employee: { $in: userIds },
-          $or: [
-            { dateKey },
-            { date: { $gte: bounds.start, $lt: bounds.endExclusive } },
-          ],
-        })
-          .select("employee summary lastUpdatedAt submittedAt source")
-          .lean(),
-        LeaveRequest.find({
-          requestedBy: { $in: userIds },
-          status: "APPROVED",
-          leaveFrom: { $lt: bounds.endExclusive },
-          leaveTo: { $gte: bounds.start },
-        })
-          .select("requestedBy reason")
-          .lean(),
-        WorkLogCorrectionRequest.countDocuments({
-          employee: { $in: userIds },
-          status: "PENDING",
-        }),
-        Attendance.find({
-          employee: { $in: userIds },
-          status: "LEAVE",
-          source: "AUTO_WORKLOG_MISSING",
-        })
-          .sort({ dateKey: -1, markedAt: -1 })
-          .limit(30)
-          .lean(),
-      ]);
+    const [
+      attendances,
+      workLogs,
+      approvedLeaves,
+      pendingCorrections,
+      autoLeavesRecent,
+      correctionGroups,
+    ] = await Promise.all([
+      userIds.length > 0
+        ? prisma.attendance.findMany({
+            where: { employeeId: { in: userIds }, dateKey },
+          })
+        : Promise.resolve([]),
+      userIds.length > 0
+        ? prisma.workLog.findMany({
+            where: {
+              employeeId: { in: userIds },
+              OR: [
+                { dateKey },
+                { date: { gte: bounds.start, lt: bounds.endExclusive } },
+              ],
+            },
+          })
+        : Promise.resolve([]),
+      userIds.length > 0
+        ? prisma.leaveRequest.findMany({
+            where: {
+              requestedById: { in: userIds },
+              status: "APPROVED",
+              leaveFrom: { lt: bounds.endExclusive },
+              leaveTo: { gte: bounds.start },
+            },
+          })
+        : Promise.resolve([]),
+      userIds.length > 0
+        ? prisma.workLogCorrectionRequest.count({
+            where: { employeeId: { in: userIds }, status: "PENDING" },
+          })
+        : Promise.resolve(0),
+      userIds.length > 0
+        ? prisma.attendance.findMany({
+            where: {
+              employeeId: { in: userIds },
+              status: "LEAVE",
+              source: "AUTO_WORKLOG_MISSING",
+            },
+            orderBy: [{ dateKey: "desc" }, { markedAt: "desc" }],
+            take: 30,
+          })
+        : Promise.resolve([]),
+      userIds.length > 0
+        ? prisma.workLogCorrectionRequest.groupBy({
+            by: ["department", "status"],
+            where: { employeeId: { in: userIds } },
+            _count: { _all: true },
+          })
+        : Promise.resolve([]),
+    ]);
 
-    const attByUser = new Map<string, any>();
-    for (const a of attendances) attByUser.set(String(a.employee), a);
-
-    const logByUser = new Map<string, any>();
-    for (const l of workLogs) logByUser.set(String(l.employee), l);
-
-    const leaveByUser = new Map<string, any>();
-    for (const lv of approvedLeaves) leaveByUser.set(String(lv.requestedBy), lv);
-
-    let presentCount = 0;
-    let approvedLeaveCount = 0;
-    let autoLeaveCount = 0;
-    let pendingSubmissionCount = 0;
+    const attByEmp = new Map(attendances.map((a) => [a.employeeId, a]));
+    const logByEmp = new Map(workLogs.map((l) => [l.employeeId, l]));
+    const leaveByEmp = new Map(
+      approvedLeaves.map((lv) => [lv.requestedById, lv])
+    );
 
     const deptMap = new Map<
       string,
@@ -417,12 +514,21 @@ export const attendanceService = {
       }
     >();
 
-    const rows = users.map((u: any) => {
-      const uid = String(u._id);
-      const dept = u.department || "Unassigned";
-      if (!deptMap.has(dept)) {
-        deptMap.set(dept, {
-          department: dept,
+    let presentCount = 0;
+    let approvedLeaveCount = 0;
+    let autoLeaveCount = 0;
+    let pendingSubmissionCount = 0;
+
+    const rows = users.map((u) => {
+      const uid = u.id;
+      const att = attByEmp.get(uid);
+      const log = logByEmp.get(uid);
+      const lv = leaveByEmp.get(uid);
+      const deptName = u.department || "Unassigned";
+
+      if (!deptMap.has(deptName)) {
+        deptMap.set(deptName, {
+          department: deptName,
           totalEmployees: 0,
           present: 0,
           autoLeave: 0,
@@ -431,21 +537,23 @@ export const attendanceService = {
           pendingCorrections: 0,
         });
       }
-      const deptStats = deptMap.get(dept)!;
+      const deptStats = deptMap.get(deptName)!;
       deptStats.totalEmployees++;
 
-      const att = attByUser.get(uid);
-      const log = logByUser.get(uid);
-      const lv = leaveByUser.get(uid);
-
-      let effectiveStatus: "PRESENT" | "AUTO_LEAVE" | "APPROVED_LEAVE" | "PENDING_WORKLOG" =
-        "PENDING_WORKLOG";
+      let effectiveStatus:
+        | "PRESENT"
+        | "AUTO_LEAVE"
+        | "APPROVED_LEAVE"
+        | "PENDING_WORKLOG" = "PENDING_WORKLOG";
 
       if (att?.status === "PRESENT" || log) {
         effectiveStatus = "PRESENT";
         presentCount++;
         deptStats.present++;
-      } else if (att?.status === "LEAVE" && att?.source === "AUTO_WORKLOG_MISSING") {
+      } else if (
+        att?.status === "LEAVE" &&
+        att?.source === "AUTO_WORKLOG_MISSING"
+      ) {
         effectiveStatus = "AUTO_LEAVE";
         autoLeaveCount++;
         deptStats.autoLeave++;
@@ -470,25 +578,20 @@ export const attendanceService = {
         },
         dateKey,
         status: effectiveStatus,
-        source: att?.source ?? (log ? "WORKLOG_SUBMISSION" : lv ? "APPROVED_LEAVE_REQUEST" : null),
+        source:
+          att?.source ??
+          (log
+            ? "WORKLOG_SUBMISSION"
+            : lv
+              ? "APPROVED_LEAVE_REQUEST"
+              : null),
         markedAt: att?.markedAt ?? log?.submittedAt ?? null,
         workLogSummary: log?.summary ?? null,
       };
     });
 
-    // Attach department-wise correction counts for Super Admin / Admin
-    const correctionAgg = await WorkLogCorrectionRequest.aggregate([
-      { $match: { employee: { $in: userIds } } },
-      {
-        $group: {
-          _id: { department: "$department", status: "$status" },
-          count: { $sum: 1 },
-        },
-      },
-    ]);
-
-    for (const c of correctionAgg) {
-      const dept = c._id.department || "Unassigned";
+    for (const grp of correctionGroups) {
+      const dept = grp.department || "Unassigned";
       if (!deptMap.has(dept)) {
         deptMap.set(dept, {
           department: dept,
@@ -500,8 +603,8 @@ export const attendanceService = {
           pendingCorrections: 0,
         });
       }
-      if (c._id.status === "PENDING") {
-        deptMap.get(dept)!.pendingCorrections += c.count;
+      if (grp.status === "PENDING") {
+        deptMap.get(dept)!.pendingCorrections += grp._count._all;
       }
     }
 
@@ -519,9 +622,9 @@ export const attendanceService = {
         a.department.localeCompare(b.department)
       ),
       employees: rows,
-      autoLeaveEmployees: autoLeavesRecent.map((a: any) => ({
-        _id: String(a._id),
-        employeeId: String(a.employee),
+      autoLeaveEmployees: autoLeavesRecent.map((a) => ({
+        _id: a.id,
+        employeeId: a.employeeId,
         employeeName: a.employeeName,
         employeeCode: a.employeeCode || null,
         department: a.department || null,
@@ -535,36 +638,49 @@ export const attendanceService = {
   },
 
   /**
-   * Returns an employee's attendance history and audit trail (strictly scoped).
+   * Returns an employee's attendance history and audit trail.
    */
   async getEmployeeAttendance(
     employeeId: string,
     options: { limit?: number } = {}
   ) {
-    await connectDB();
+    const todayKey = getISTTodayDateKey();
+    if (!isValidUuid(employeeId)) {
+      return {
+        todayKey,
+        todayWorkLogSubmitted: false,
+        todayAttendance: null,
+        recentAttendances: [],
+        autoMarkedLeaveDates: [],
+        auditLogs: [],
+      };
+    }
+
     const limit = Math.min(60, Math.max(1, options.limit ?? 30));
 
-    const [todayWorkLog, todayAttendance, recentAttendances, auditLogs] = await Promise.all([
-      WorkLog.findOne({
-        employee: employeeId,
-        dateKey: getISTTodayDateKey(),
-      }).lean(),
-      Attendance.findOne({
-        employee: employeeId,
-        dateKey: getISTTodayDateKey(),
-      }).lean(),
-      Attendance.find({ employee: employeeId })
-        .sort({ dateKey: -1 })
-        .limit(limit)
-        .lean(),
-      AttendanceAuditLog.find({ employee: employeeId })
-        .sort({ occurredAt: -1 })
-        .limit(limit)
-        .lean(),
-    ]);
+    const [todayWorkLog, todayAttendance, recentAttendances, auditLogs] =
+      await Promise.all([
+        prisma.workLog.findFirst({
+          where: { employeeId, dateKey: todayKey },
+          select: { id: true },
+        }),
+        prisma.attendance.findUnique({
+          where: { employeeId_dateKey: { employeeId, dateKey: todayKey } },
+        }),
+        prisma.attendance.findMany({
+          where: { employeeId },
+          orderBy: { dateKey: "desc" },
+          take: limit,
+        }),
+        prisma.attendanceAuditLog.findMany({
+          where: { employeeId },
+          orderBy: { occurredAt: "desc" },
+          take: limit,
+        }),
+      ]);
 
     return {
-      todayKey: getISTTodayDateKey(),
+      todayKey,
       todayWorkLogSubmitted: Boolean(todayWorkLog),
       todayAttendance: todayAttendance
         ? {
@@ -574,25 +690,27 @@ export const attendanceService = {
             markedAt: todayAttendance.markedAt,
           }
         : null,
-      recentAttendances: recentAttendances.map((a: any) => ({
-        _id: String(a._id),
+      recentAttendances: recentAttendances.map((a) => ({
+        _id: a.id,
         dateKey: a.dateKey,
         status: a.status,
         source: a.source,
         markedAt: a.markedAt,
         notes: a.notes,
-        correctionRequest: a.correctionRequest ? String(a.correctionRequest) : null,
+        correctionRequest: a.correctionRequestId ?? null,
       })),
       autoMarkedLeaveDates: recentAttendances
-        .filter((a: any) => a.status === "LEAVE" && a.source === "AUTO_WORKLOG_MISSING")
-        .map((a: any) => ({
-          _id: String(a._id),
+        .filter(
+          (a) => a.status === "LEAVE" && a.source === "AUTO_WORKLOG_MISSING"
+        )
+        .map((a) => ({
+          _id: a.id,
           dateKey: a.dateKey,
           markedAt: a.markedAt,
           notes: a.notes,
         })),
-      auditLogs: auditLogs.map((l: any) => ({
-        _id: String(l._id),
+      auditLogs: auditLogs.map((l) => ({
+        _id: l.id,
         dateKey: l.dateKey,
         actorName: l.actorName,
         actorRole: l.actorRole,

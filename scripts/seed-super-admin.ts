@@ -1,71 +1,103 @@
 /**
- * Bootstraps the single Super Admin account.
- * Run once against a fresh database:
+ * Bootstraps the single Super Admin account in PostgreSQL via Prisma 7.
+ * Run once after `npx prisma migrate deploy` against a provisioned database:
  *
  * npm run seed:super-admin
  */
 
 import { config } from "dotenv";
 
-// Explicitly load .env.local
+// Load external production env file if provided, then local Next.js env files
+if (process.env.ENV_FILE) {
+  config({ path: process.env.ENV_FILE });
+}
 config({ path: ".env.local" });
+config();
 
-import mongoose from "mongoose";
 import bcrypt from "bcryptjs";
-import User from "../models/User";
+import { getPrismaClient } from "../lib/prisma";
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 async function main() {
-  const uri = process.env.MONGODB_URI;
-  const email = process.env.SUPER_ADMIN_EMAIL;
+  const databaseUrl = process.env.DATABASE_URL?.trim();
+  const email = process.env.SUPER_ADMIN_EMAIL?.trim().toLowerCase();
   const password = process.env.SUPER_ADMIN_PASSWORD;
+  const name = process.env.SUPER_ADMIN_NAME?.trim() || "Super Admin";
 
-  // Debug (remove after confirming it works)
-  console.log("MONGODB_URI:", uri);
-  console.log("SUPER_ADMIN_EMAIL:", email);
-
-  if (!uri || !email || !password) {
+  if (!databaseUrl || !email || !password) {
     throw new Error(
-      "MONGODB_URI, SUPER_ADMIN_EMAIL, and SUPER_ADMIN_PASSWORD must be set in .env.local"
+      "DATABASE_URL, SUPER_ADMIN_EMAIL, and SUPER_ADMIN_PASSWORD must be configured in your environment."
     );
   }
 
-  await mongoose.connect(uri);
-
-  const existing = await User.findOne({
-    email: email.toLowerCase(),
-  });
-
-  if (existing) {
-    console.log(`✅ Super Admin "${email}" already exists.`);
-    await mongoose.disconnect();
-    process.exit(0);
+  if (!/^postgres(ql)?:\/\//i.test(databaseUrl)) {
+    throw new Error("DATABASE_URL must be a valid PostgreSQL connection URL.");
   }
 
-  const passwordHash = await bcrypt.hash(password, 10);
+  if (!EMAIL_REGEX.test(email)) {
+    throw new Error("SUPER_ADMIN_EMAIL must be a valid email address.");
+  }
 
-  await User.create({
-    name: "Super Admin",
-    email: email.toLowerCase(),
-    passwordHash,
-    role: "SUPER_ADMIN",
-    isActive: true,
-  });
+  if (password.length < 8) {
+    throw new Error("SUPER_ADMIN_PASSWORD must be at least 8 characters long.");
+  }
 
-  console.log(`✅ Super Admin created successfully!`);
-  console.log(`Email: ${email}`);
-  console.log(`Password: ${password}`);
-
-  await mongoose.disconnect();
-  process.exit(0);
-}
-
-main().catch(async (error) => {
-  console.error("❌ Error creating Super Admin:");
-  console.error(error);
+  const prisma = getPrismaClient();
 
   try {
-    await mongoose.disconnect();
-  } catch {}
+    // Enforce single initial SUPER_ADMIN bootstrap guarantee
+    const existingSuperAdmin = await prisma.user.findFirst({
+      where: { role: "SUPER_ADMIN" },
+      select: { id: true, email: true, isActive: true },
+    });
 
-  process.exit(1);
-});
+    if (existingSuperAdmin) {
+      console.log(
+        `Super Admin already exists (${existingSuperAdmin.email}). Skipping bootstrap without modifying credentials.`
+      );
+      return;
+    }
+
+    const existingByEmail = await prisma.user.findUnique({
+      where: { email },
+      select: { id: true, role: true },
+    });
+
+    if (existingByEmail) {
+      throw new Error(
+        `Account with SUPER_ADMIN_EMAIL already exists with role ${existingByEmail.role}. Refusing to overwrite existing account.`
+      );
+    }
+
+    // Use the exact same bcryptjs cost factor (10) as services/userService.ts
+    const passwordHash = await bcrypt.hash(password, 10);
+
+    await prisma.user.create({
+      data: {
+        name,
+        email,
+        passwordHash,
+        role: "SUPER_ADMIN",
+        isActive: true,
+        availabilityStatus: "ACTIVE",
+        availability: "AVAILABLE",
+        whatsappOptIn: true,
+      },
+    });
+
+    console.log(`Super Admin "${email}" created successfully.`);
+  } finally {
+    await prisma.$disconnect().catch(() => {});
+  }
+}
+
+main()
+  .then(() => {
+    process.exit(0);
+  })
+  .catch((error) => {
+    const message = error instanceof Error ? error.message : "Unknown error";
+    console.error("Error creating Super Admin:", message);
+    process.exit(1);
+  });

@@ -1,19 +1,56 @@
-import mongoose from "mongoose";
-import { connectDB } from "@/lib/db";
-import ShootLog from "@/models/ShootLog";
-import { equipmentService, getOutstandingQuantities } from "./equipmentService";
+import { Prisma } from "@/generated/prisma/client";
+import { prisma } from "@/lib/prisma";
+import { isValidUuid } from "@/lib/prisma-helpers";
+import { getOutstandingQuantities } from "./equipmentService";
 import { getWorkLogVisibleRoles } from "@/utils/permissions";
-import { withDistributedLock } from "@/lib/distributedLock";
+import {
+  assertDistributedLockOwnedInTransaction,
+  renewDistributedLockInTransaction,
+  throwIfDistributedLockAborted,
+  withDistributedLock,
+  type DistributedLockContext,
+} from "@/lib/distributedLock";
+import type { EquipmentCategory } from "@/generated/prisma/enums";
 import type { UserRole } from "@/types";
+
+const EQUIPMENT_CHECKOUT_LOCK_TTL_MS = 10_000;
+
+function serializeShootLog(row: any) {
+  return {
+    _id: row.id,
+    id: row.id,
+    shootTitle: row.shootTitle,
+    shootDate: row.shootDate,
+    location: row.location ?? undefined,
+    takenBy: row.takenById,
+    takenByName: row.takenByName,
+    takenByRole: row.takenByRole,
+    items: Array.isArray(row.items)
+      ? row.items.map((item: any) => ({
+        _id: item.id,
+        equipment: item.equipmentId,
+        equipmentName: item.equipmentName,
+        category: item.category,
+        quantity: item.quantity,
+        takeNote: item.takeNote ?? undefined,
+        returnCondition: item.returnCondition ?? undefined,
+        returnNote: item.returnNote ?? undefined,
+      }))
+      : [],
+    status: row.status,
+    checkedOutAt: row.checkedOutAt,
+    returnedAt: row.returnedAt ?? undefined,
+    returnNote: row.returnNote ?? undefined,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
 
 export const shootLogService = {
   /**
-   * Checkout: creates the log with the selected equipment. Denormalizes
-   * equipment name/category at the time of taking so the log stays
-   * accurate even if the catalog entry is edited or retired later.
-   *
-   * Uses distributed atomic locking across all application instances and replica set transactions
-   * (when supported) to guarantee zero overselling or negative inventory.
+   * Checkout: creates the log with selected equipment inside a distributed lock
+   * and PostgreSQL ACID transaction with row-level `FOR UPDATE` locking on
+   * equipment rows to prevent double-booking or negative inventory.
    */
   async create(input: {
     shootTitle: string;
@@ -22,134 +59,150 @@ export const shootLogService = {
     items: { equipmentId: string; quantity: number; takeNote?: string }[];
     takenBy: { id: string; name: string; role: UserRole };
   }) {
-    await connectDB();
+    if (!input.items || input.items.length === 0) {
+      throw new Error("At least one equipment item is required");
+    }
 
     return withDistributedLock(
       "equipment_checkout",
-      async () => {
-        let session: mongoose.ClientSession | undefined;
+      async (lockContext: DistributedLockContext) => {
+        throwIfDistributedLockAborted(lockContext);
+        const created = await prisma.$transaction(async (tx) => {
+          await assertDistributedLockOwnedInTransaction(tx, lockContext);
+          const sortedIds = Array.from(
+            new Set(input.items.map((i) => i.equipmentId).filter(isValidUuid))
+          ).sort();
 
-        try {
-          session = await mongoose.startSession();
-        } catch {
-          session = undefined;
-        }
+          const catalogRows =
+            sortedIds.length > 0
+              ? await tx.$queryRaw<
+                Array<{
+                  id: string;
+                  name: string;
+                  category: EquipmentCategory;
+                  totalQuantity: number;
+                }>
+              >`
+                  SELECT "id", "name", "category", "totalQuantity"
+                  FROM "equipment"
+                  WHERE "id" IN (${Prisma.join(
+                sortedIds.map((id) => Prisma.sql`${id}::uuid`)
+              )})
+                  ORDER BY "id" ASC
+                  FOR UPDATE
+                `
+              : [];
+          throwIfDistributedLockAborted(lockContext);
 
-        const executeReservation = async (activeSession?: mongoose.ClientSession) => {
-          const equipmentIds = input.items.map((i) => i.equipmentId);
-          const catalogItems = await equipmentService.findByIds(equipmentIds, activeSession);
-          const catalogMap = new Map(catalogItems.map((c: any) => [c._id.toString(), c]));
-          const outstanding = await getOutstandingQuantities(activeSession);
+          const catalogMap = new Map(catalogRows.map((c) => [c.id, c]));
+          const outstanding = await getOutstandingQuantities(tx);
+          throwIfDistributedLockAborted(lockContext);
 
-          const items = input.items.map((i) => {
-            const catalogItem: any = catalogMap.get(i.equipmentId);
-            if (!catalogItem) throw new Error("One of the selected equipment items no longer exists");
-
-            const available = Math.max(0, catalogItem.totalQuantity - (outstanding.get(i.equipmentId) ?? 0));
-            if (i.quantity > available) {
-              throw new Error(`Only ${available} of "${catalogItem.name}" available right now`);
+          const itemsToCreate = input.items.map((i) => {
+            const catalogItem = catalogMap.get(i.equipmentId);
+            if (!catalogItem) {
+              throw new Error("One of the selected equipment items no longer exists");
             }
 
+            const alreadyOut = outstanding.get(i.equipmentId) ?? 0;
+            const available = Math.max(0, catalogItem.totalQuantity - alreadyOut);
+            if (i.quantity > available) {
+              throw new Error(
+                `Only ${available} of "${catalogItem.name}" available right now`
+              );
+            }
+
+            // Increment in-memory map in case the same equipment appears twice
+            outstanding.set(i.equipmentId, alreadyOut + i.quantity);
+
             return {
-              equipment: i.equipmentId,
+              equipmentId: i.equipmentId,
               equipmentName: catalogItem.name,
               category: catalogItem.category,
               quantity: i.quantity,
-              takeNote: i.takeNote,
+              takeNote: i.takeNote?.trim() || null,
             };
           });
 
-          const logDoc = new ShootLog({
-            shootTitle: input.shootTitle,
-            shootDate: new Date(input.shootDate),
-            location: input.location,
-            takenBy: input.takenBy.id,
-            takenByName: input.takenBy.name,
-            takenByRole: input.takenBy.role,
-            items,
-            status: "OUT",
-            checkedOutAt: new Date(),
+          throwIfDistributedLockAborted(lockContext);
+          const shootLog = await tx.shootLog.create({
+            data: {
+              shootTitle: input.shootTitle.trim(),
+              shootDate: new Date(input.shootDate),
+              location: input.location?.trim() || null,
+              takenById: input.takenBy.id,
+              takenByName: input.takenBy.name,
+              takenByRole: input.takenBy.role,
+              status: "OUT",
+              checkedOutAt: new Date(),
+              items: {
+                create: itemsToCreate,
+              },
+            },
+            include: { items: true },
           });
+          throwIfDistributedLockAborted(lockContext);
+          await renewDistributedLockInTransaction(
+            tx,
+            lockContext,
+            EQUIPMENT_CHECKOUT_LOCK_TTL_MS
+          );
+          return shootLog;
+        });
 
-          if (activeSession) {
-            await logDoc.save({ session: activeSession });
-          } else {
-            await logDoc.save();
-          }
+        throwIfDistributedLockAborted(lockContext);
 
-          return logDoc.toObject();
-        };
-
-        if (session) {
-          try {
-            let result: any;
-            await session.withTransaction(async () => {
-              result = await executeReservation(session);
-            });
-            return result;
-          } catch (err: any) {
-            if (err?.message?.includes("replica set") || err?.message?.includes("Transaction numbers")) {
-              // Graceful fallback for non-replica set MongoDB environments
-              return executeReservation();
-            }
-            throw err;
-          } finally {
-            await session.endSession().catch(() => {});
-          }
-        }
-
-        return executeReservation();
+        return serializeShootLog(created);
       },
-      { ttlMs: 10_000, waitTimeoutMs: 5_000 }
+      {
+        ttlMs: EQUIPMENT_CHECKOUT_LOCK_TTL_MS,
+        waitTimeoutMs: 5_000,
+      }
     );
   },
 
   async findById(id: string) {
-    await connectDB();
-    return ShootLog.findById(id).lean();
+    if (!isValidUuid(id)) return null;
+    const row = await prisma.shootLog.findUnique({
+      where: { id },
+      include: { items: true },
+    });
+    return row ? serializeShootLog(row) : null;
   },
 
   async listMine(userId: string) {
-    await connectDB();
-    return ShootLog.find({ takenBy: userId }).sort({ createdAt: -1 }).lean();
+    if (!isValidUuid(userId)) return [];
+    const rows = await prisma.shootLog.findMany({
+      where: { takenById: userId },
+      include: { items: true },
+      orderBy: { createdAt: "desc" },
+    });
+    return rows.map(serializeShootLog);
   },
 
-  /**
-   * Team view: same role-hierarchy scoping as work logs — an Admin sees
-   * Employees' logs, the Super Admin sees everyone's, an Employee only
-   * ever sees their own (so this is only meaningful for Admin/Super Admin).
-   */
   async listTeam(viewerRole: UserRole) {
-    await connectDB();
     const visibleRoles = getWorkLogVisibleRoles(viewerRole);
     if (visibleRoles.length === 0) return [];
-    return ShootLog.find({ takenByRole: { $in: visibleRoles } }).sort({ createdAt: -1 }).lean();
+    const rows = await prisma.shootLog.findMany({
+      where: { takenByRole: { in: visibleRoles } },
+      include: { items: true },
+      orderBy: { createdAt: "desc" },
+    });
+    return rows.map(serializeShootLog);
   },
 
-  /**
-   * Calendar view: every shoot scheduled in the given month, keyed off
-   * `shootDate` — the shoot's own date, not its equipment check-out/check-in
-   * timestamps. This is a shared schedule, so it's intentionally NOT scoped
-   * by role or ownership: every signed-in user (Employee, Admin, Super
-   * Admin) sees the same list of what's booked. Adding to it is restricted
-   * separately (client-side gating + the existing POST /api/shoots
-   * permission), and returning equipment is still governed per-log by
-   * canViewShootLogOf, same as everywhere else.
-   */
   async listForCalendar(year: number, month: number) {
-    await connectDB();
-
     const monthStart = new Date(Date.UTC(year, month - 1, 1, 0, 0, 0));
     const monthEnd = new Date(Date.UTC(year, month, 0, 23, 59, 59, 999));
 
-    return ShootLog.find({ shootDate: { $gte: monthStart, $lte: monthEnd } })
-      .sort({ shootDate: 1 })
-      .lean();
+    const rows = await prisma.shootLog.findMany({
+      where: { shootDate: { gte: monthStart, lte: monthEnd } },
+      include: { items: true },
+      orderBy: { shootDate: "asc" },
+    });
+    return rows.map(serializeShootLog);
   },
 
-  /**
-   * Return: records returned items (with conditions and notes) and marks log returned.
-   */
   async markReturned(
     id: string,
     input: {
@@ -161,28 +214,60 @@ export const shootLogService = {
       }[];
     }
   ) {
-    await connectDB();
-
-    const log = await ShootLog.findById(id);
-    if (!log) throw new Error("Shoot log not found");
-    if (log.status === "RETURNED") throw new Error("This equipment has already been marked as returned");
-
-    // Merge return details into each item on the log
-    const returnMap = new Map(input.items.map((r) => [r.equipmentId, r]));
-
-    for (const item of log.items) {
-      const ret = returnMap.get(item.equipment.toString());
-      if (ret) {
-        item.returnCondition = ret.returnCondition;
-        item.returnNote = ret.returnNote;
-      }
+    if (!isValidUuid(id)) {
+      throw new Error("Shoot log not found");
     }
 
-    log.status = "RETURNED";
-    log.returnedAt = new Date();
-    log.returnNote = input.returnNote;
+    const updated = await prisma.$transaction(async (tx) => {
 
-    await log.save();
-    return log.toObject();
+      const log = await tx.shootLog.findUnique({
+        where: { id },
+        include: { items: true },
+      });
+
+      if (!log) {
+        throw new Error("Shoot log not found");
+      }
+
+      const claim = await tx.shootLog.updateMany({
+        where: {
+          id,
+          status: "OUT",
+        },
+        data: {
+          status: "RETURNED",
+          returnedAt: new Date(),
+          returnNote: input.returnNote?.trim() || null,
+        },
+      });
+
+      if (claim.count !== 1) {
+        throw new Error(
+          "This equipment has already been marked as returned"
+        );
+      }
+
+      const returnMap = new Map(input.items.map((r) => [r.equipmentId, r]));
+
+      for (const item of log.items) {
+        const ret = returnMap.get(item.equipmentId);
+        if (ret) {
+          await tx.shootLogItem.update({
+            where: { id: item.id },
+            data: {
+              returnCondition: ret.returnCondition,
+              returnNote: ret.returnNote?.trim() || null,
+            },
+          });
+        }
+      }
+
+      return tx.shootLog.findUniqueOrThrow({
+        where: { id },
+        include: { items: true },
+      });
+    });
+
+    return serializeShootLog(updated);
   },
 };

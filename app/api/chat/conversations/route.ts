@@ -1,33 +1,43 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { isValidUuid, withMongoId } from "@/lib/prisma-helpers";
 import { chatService } from "@/services/chatService";
-import User from "@/models/User";
-import { connectDB } from "@/lib/db";
 import { z } from "zod";
 
 // GET /api/chat/conversations - the current user's own conversations
-// (their direct chats + the company-wide group), newest activity first.
 export async function GET() {
   const session = await auth();
-  if (!session?.user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!session?.user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
 
   const userId = session.user.id as string;
   const conversations = await chatService.listConversationsForUser(userId);
 
-  await connectDB();
   const otherUserIds = Array.from(
     new Set(
       conversations
         .filter((c: any) => c.type === "DIRECT")
         .flatMap((c: any) => c.participants.map((p: any) => p.toString()))
-        .filter((id: string) => id !== userId)
+        .filter((id: string) => id !== userId && isValidUuid(id))
     )
   );
-  const otherUsers = await User.find(
-    { _id: { $in: otherUserIds } },
-    "name role department isActive"
-  ).lean();
-  const userMap = new Map(otherUsers.map((u: any) => [u._id.toString(), u]));
+
+  const otherUsers =
+    otherUserIds.length > 0
+      ? await prisma.user.findMany({
+          where: { id: { in: otherUserIds } },
+          select: {
+            id: true,
+            name: true,
+            role: true,
+            department: true,
+            isActive: true,
+          },
+        })
+      : [];
+  const userMap = new Map(otherUsers.map((u) => [u.id, withMongoId(u)]));
 
   const unreadMap = await chatService.unreadCountsForUser(
     conversations.map((c: any) => c._id.toString()),
@@ -43,9 +53,17 @@ export async function GET() {
 
     return {
       ...c,
-      displayName: isDirect ? other?.name ?? "Unknown user" : c.name ?? "Company Group",
+      displayName: isDirect
+        ? other?.name ?? "Unknown user"
+        : c.name ?? "Company Group",
       otherParticipant: other
-        ? { _id: other._id, name: other.name, role: other.role, department: other.department, isActive: other.isActive }
+        ? {
+            _id: other._id,
+            name: other.name,
+            role: other.role,
+            department: other.department,
+            isActive: other.isActive,
+          }
         : undefined,
       unreadCount: unreadMap[c._id.toString()] ?? 0,
     };
@@ -58,11 +76,11 @@ const startConversationSchema = z.object({
   userId: z.string().min(1),
 });
 
-// POST /api/chat/conversations - start (or fetch existing) a 1:1 chat with
-// another active user. Any role can message any other role.
 export async function POST(req: NextRequest) {
   const session = await auth();
-  if (!session?.user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!session?.user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
 
   const body = await req.json();
   const parsed = startConversationSchema.safeParse(body);
@@ -77,6 +95,9 @@ export async function POST(req: NextRequest) {
     );
     return NextResponse.json(convo, { status: 201 });
   } catch (err: any) {
-    return NextResponse.json({ error: err.message ?? "Could not start conversation" }, { status: 400 });
+    return NextResponse.json(
+      { error: err.message ?? "Could not start conversation" },
+      { status: 400 }
+    );
   }
 }

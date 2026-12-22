@@ -2,8 +2,7 @@ import NextAuth from "next-auth";
 import Credentials from "next-auth/providers/credentials";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
-import { connectDB } from "@/lib/db";
-import User from "@/models/User";
+import { prisma } from "@/lib/prisma";
 import type { UserRole } from "@/types";
 import { authConfig } from "@/auth.config";
 
@@ -26,8 +25,18 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         if (!parsed.success) return null;
         const { email, password } = parsed.data;
 
-        await connectDB();
-        const user = await User.findOne({ email: email.toLowerCase() }).select("+passwordHash");
+        const user = await prisma.user.findUnique({
+          where: { email: email.toLowerCase().trim() },
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            passwordHash: true,
+            role: true,
+            isActive: true,
+            availabilityStatus: true,
+          },
+        });
         if (!user) return null;
 
         if (!user.isActive) {
@@ -39,7 +48,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         if (!valid) return null;
 
         return {
-          id: user._id.toString(),
+          id: user.id,
           name: user.name,
           email: user.email,
           role: user.role as UserRole,
@@ -67,7 +76,9 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         } catch {
           // Headers not available in this context
         }
-        const { recordLoginActivity } = await import("@/services/loginActivityService");
+        const { recordLoginActivity } = await import(
+          "@/services/loginActivityService"
+        );
         await recordLoginActivity({
           userId: user.id,
           ipAddress,

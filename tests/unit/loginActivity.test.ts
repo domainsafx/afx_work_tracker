@@ -7,37 +7,46 @@ import {
   getLoginHistory,
 } from "@/services/loginActivityService";
 
-// Mock DB connection
-vi.mock("@/lib/db", () => ({
-  connectDB: vi.fn().mockResolvedValue(true),
+const { mockPrisma } = vi.hoisted(() => {
+  const client: any = {
+    user: {
+      findUnique: vi.fn(),
+      update: vi.fn(),
+      findMany: vi.fn(),
+      count: vi.fn(),
+    },
+    loginActivity: {
+      findFirst: vi.fn(),
+      create: vi.fn(),
+      findMany: vi.fn(),
+      count: vi.fn(),
+      groupBy: vi.fn(),
+    },
+    $queryRaw: vi.fn(),
+    $transaction: vi.fn(async (arg: any) => {
+      if (Array.isArray(arg)) return Promise.all(arg);
+      return arg(client);
+    }),
+  };
+  return { mockPrisma: client };
+});
+
+vi.mock("@/lib/prisma", () => ({
+  prisma: mockPrisma,
+  default: mockPrisma,
 }));
 
-// Mock User and LoginActivity models
-vi.mock("@/models/User", () => ({
-  default: {
-    findById: vi.fn(),
-    findByIdAndUpdate: vi.fn(),
-    find: vi.fn(),
-    countDocuments: vi.fn(),
-  },
-}));
-
-vi.mock("@/models/LoginActivity", () => ({
-  default: {
-    create: vi.fn(),
-    findOne: vi.fn(),
-    find: vi.fn(),
-    countDocuments: vi.fn(),
-    distinct: vi.fn(),
-  },
-}));
-
-import User from "@/models/User";
-import LoginActivity from "@/models/LoginActivity";
+const EMP_1 = "11111111-1111-4111-8111-111111111101";
+const ADM_1 = "22222222-2222-4222-8222-222222222201";
+const ADM_2 = "22222222-2222-4222-8222-222222222202";
+const SA_1 = "33333333-3333-4333-8333-333333333301";
+const ACT_1 = "44444444-4444-4444-8444-444444444401";
 
 describe("Employee Login Tracking System", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockPrisma.$queryRaw.mockResolvedValue([]);
+    mockPrisma.loginActivity.groupBy.mockResolvedValue([]);
   });
 
   describe("User-Agent Parsing (lib/userAgent.ts)", () => {
@@ -110,7 +119,7 @@ describe("Employee Login Tracking System", () => {
 
   describe("Activity Recording Service (recordLoginActivity)", () => {
     const mockUser = {
-      _id: "emp-101",
+      id: EMP_1,
       name: "John Doe",
       email: "john@avanflix.com",
       role: "EMPLOYEE",
@@ -120,44 +129,41 @@ describe("Employee Login Tracking System", () => {
     };
 
     it("should record a successful login and update User.lastLoginAt", async () => {
-      vi.mocked(User.findById).mockReturnValue({
-        select: vi.fn().mockReturnValue({
-          lean: vi.fn().mockResolvedValue(mockUser),
-        }),
-      } as any);
+      mockPrisma.user.findUnique.mockResolvedValue(mockUser);
+      mockPrisma.loginActivity.findFirst.mockResolvedValue(null);
 
-      // No recent login activity (not a duplicate)
-      vi.mocked(LoginActivity.findOne).mockReturnValue({
-        lean: vi.fn().mockResolvedValue(null),
-      } as any);
-
-      const fakeCreatedDoc = {
-        _id: "act-1",
-        user: mockUser._id,
+      const now = new Date();
+      const fakeCreated = {
+        id: ACT_1,
+        userId: mockUser.id,
         userName: mockUser.name,
         userEmail: mockUser.email,
         userRole: mockUser.role,
         employeeId: mockUser.employeeId,
         department: mockUser.department,
         status: "SUCCESS",
-        loginAt: new Date(),
-        toObject: () => fakeCreatedDoc,
+        browser: "Chrome 124",
+        os: "Windows 10/11",
+        device: "desktop",
+        ipAddress: "192.168.1.50",
+        userAgent: "Chrome",
+        loginAt: now,
       };
 
-      vi.mocked(LoginActivity.create).mockResolvedValue(fakeCreatedDoc as any);
-      vi.mocked(User.findByIdAndUpdate).mockResolvedValue({} as any);
+      mockPrisma.loginActivity.create.mockResolvedValue(fakeCreated);
+      mockPrisma.user.update.mockResolvedValue({ ...mockUser, lastLoginAt: now });
 
       const result = await recordLoginActivity({
-        userId: mockUser._id,
+        userId: mockUser.id,
         ipAddress: "192.168.1.50",
         userAgent:
           "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36",
       });
 
       expect(result).toBeDefined();
-      expect(LoginActivity.create).toHaveBeenCalledTimes(1);
-      expect(LoginActivity.create).toHaveBeenCalledWith(
-        expect.objectContaining({
+      expect(mockPrisma.loginActivity.create).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.loginActivity.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
           userName: "John Doe",
           userEmail: "john@avanflix.com",
           userRole: "EMPLOYEE",
@@ -166,114 +172,91 @@ describe("Employee Login Tracking System", () => {
           os: "Windows 10/11",
           device: "desktop",
           ipAddress: "192.168.1.50",
-        })
-      );
-      expect(User.findByIdAndUpdate).toHaveBeenCalledTimes(1);
-      expect(User.findByIdAndUpdate).toHaveBeenCalledWith(
-        mockUser._id,
-        expect.objectContaining({
-          $set: expect.objectContaining({ lastLoginAt: expect.any(Date) }),
-        })
-      );
+        }),
+      });
+      expect(mockPrisma.user.update).toHaveBeenCalledWith({
+        where: { id: mockUser.id },
+        data: expect.objectContaining({ lastLoginAt: expect.any(Date) }),
+      });
     });
 
     it("should prevent duplicate records within 3-second deduplication window", async () => {
-      vi.mocked(User.findById).mockReturnValue({
-        select: vi.fn().mockReturnValue({
-          lean: vi.fn().mockResolvedValue(mockUser),
-        }),
-      } as any);
-
-      const existingRecentLogin = {
-        _id: "act-existing",
-        user: mockUser._id,
+      mockPrisma.user.findUnique.mockResolvedValue(mockUser);
+      mockPrisma.loginActivity.findFirst.mockResolvedValue({
+        id: ACT_1,
+        userId: mockUser.id,
+        userName: mockUser.name,
+        userEmail: mockUser.email,
+        userRole: mockUser.role,
         status: "SUCCESS",
         loginAt: new Date(),
-      };
-
-      vi.mocked(LoginActivity.findOne).mockReturnValue({
-        lean: vi.fn().mockResolvedValue(existingRecentLogin),
-      } as any);
+      });
 
       const result = await recordLoginActivity({
-        userId: mockUser._id,
+        userId: mockUser.id,
         ipAddress: "192.168.1.50",
       });
 
-      expect(result).toEqual(existingRecentLogin);
-      expect(LoginActivity.create).not.toHaveBeenCalled();
-      expect(User.findByIdAndUpdate).not.toHaveBeenCalled();
+      expect(result?._id).toBe(ACT_1);
+      expect(mockPrisma.loginActivity.create).not.toHaveBeenCalled();
+      expect(mockPrisma.user.update).not.toHaveBeenCalled();
     });
 
     it("should return null and avoid recording for inactive users", async () => {
-      vi.mocked(User.findById).mockReturnValue({
-        select: vi.fn().mockReturnValue({
-          lean: vi.fn().mockResolvedValue({ ...mockUser, isActive: false }),
-        }),
-      } as any);
+      mockPrisma.user.findUnique.mockResolvedValue({
+        ...mockUser,
+        isActive: false,
+      });
 
       const result = await recordLoginActivity({
-        userId: mockUser._id,
+        userId: mockUser.id,
       });
 
       expect(result).toBeNull();
-      expect(LoginActivity.create).not.toHaveBeenCalled();
+      expect(mockPrisma.loginActivity.create).not.toHaveBeenCalled();
     });
   });
 
   describe("Login Summary & Role Scoping (getLoginSummary)", () => {
     it("ADMIN should be strictly scoped to EMPLOYEE role", async () => {
-      const mockFind = vi.fn().mockReturnValue({
-        select: vi.fn().mockReturnThis(),
-        sort: vi.fn().mockReturnThis(),
-        skip: vi.fn().mockReturnThis(),
-        limit: vi.fn().mockReturnThis(),
-        lean: vi.fn().mockResolvedValue([]),
-      });
-      vi.mocked(User.find).mockImplementation(mockFind as any);
-      vi.mocked(User.countDocuments).mockResolvedValue(0);
-      vi.mocked(LoginActivity.countDocuments).mockResolvedValue(0);
-      vi.mocked(LoginActivity.distinct).mockResolvedValue([]);
+      mockPrisma.user.findMany.mockResolvedValue([]);
+      mockPrisma.user.count.mockResolvedValue(0);
+      mockPrisma.loginActivity.count.mockResolvedValue(0);
+      mockPrisma.loginActivity.groupBy.mockResolvedValue([]);
 
       await getLoginSummary({
         requestingUserRole: "ADMIN",
-        requestingUserId: "admin-1",
+        requestingUserId: ADM_1,
       });
 
-      expect(User.find).toHaveBeenCalledWith(
+      expect(mockPrisma.user.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          role: "EMPLOYEE",
+          where: expect.objectContaining({ role: "EMPLOYEE" }),
         })
       );
     });
 
     it("SUPER_ADMIN should have global visibility across roles", async () => {
-      const mockFind = vi.fn().mockReturnValue({
-        select: vi.fn().mockReturnThis(),
-        sort: vi.fn().mockReturnThis(),
-        skip: vi.fn().mockReturnThis(),
-        limit: vi.fn().mockReturnThis(),
-        lean: vi.fn().mockResolvedValue([]),
-      });
-      vi.mocked(User.find).mockImplementation(mockFind as any);
-      vi.mocked(User.countDocuments).mockResolvedValue(0);
-      vi.mocked(LoginActivity.countDocuments).mockResolvedValue(0);
-      vi.mocked(LoginActivity.distinct).mockResolvedValue([]);
+      mockPrisma.user.findMany.mockResolvedValue([]);
+      mockPrisma.user.count.mockResolvedValue(0);
+      mockPrisma.loginActivity.count.mockResolvedValue(0);
+      mockPrisma.loginActivity.groupBy.mockResolvedValue([]);
 
       await getLoginSummary({
         requestingUserRole: "SUPER_ADMIN",
-        requestingUserId: "sa-1",
+        requestingUserId: SA_1,
       });
 
-      // Role is not constrained to EMPLOYEE for SUPER_ADMIN
-      expect(User.find).toHaveBeenCalledWith({});
+      expect(mockPrisma.user.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: {} })
+      );
     });
 
     it("EMPLOYEE requesting summary should throw FORBIDDEN", async () => {
       await expect(
         getLoginSummary({
           requestingUserRole: "EMPLOYEE",
-          requestingUserId: "emp-1",
+          requestingUserId: EMP_1,
         })
       ).rejects.toThrow("FORBIDDEN");
     });
@@ -281,55 +264,52 @@ describe("Employee Login Tracking System", () => {
 
   describe("Login History & Scoping (getLoginHistory)", () => {
     it("ADMIN viewing another ADMIN's login history should throw FORBIDDEN", async () => {
-      vi.mocked(User.findById).mockReturnValue({
-        select: vi.fn().mockReturnValue({
-          lean: vi.fn().mockResolvedValue({ _id: "adm-2", role: "ADMIN" }),
-        }),
-      } as any);
+      mockPrisma.user.findUnique.mockResolvedValue({
+        id: ADM_2,
+        role: "ADMIN",
+        department: "Ops",
+      });
 
       await expect(
         getLoginHistory({
-          userId: "adm-2",
+          userId: ADM_2,
           requestingUserRole: "ADMIN",
-          requestingUserId: "adm-1",
+          requestingUserId: ADM_1,
         })
       ).rejects.toThrow("FORBIDDEN");
     });
 
     it("ADMIN viewing an EMPLOYEE's login history should succeed", async () => {
-      vi.mocked(User.findById).mockReturnValue({
-        select: vi.fn().mockReturnValue({
-          lean: vi.fn().mockResolvedValue({ _id: "emp-1", role: "EMPLOYEE" }),
-        }),
-      } as any);
+      mockPrisma.user.findUnique.mockResolvedValue({
+        id: EMP_1,
+        role: "EMPLOYEE",
+        department: "Editing",
+      });
 
-      vi.mocked(LoginActivity.find).mockReturnValue({
-        sort: vi.fn().mockReturnThis(),
-        skip: vi.fn().mockReturnThis(),
-        limit: vi.fn().mockReturnThis(),
-        lean: vi.fn().mockResolvedValue([
-          {
-            _id: "act-1",
-            user: "emp-1",
-            userName: "John",
-            userEmail: "john@avanflix.com",
-            userRole: "EMPLOYEE",
-            loginAt: new Date(),
-            ipAddress: "127.0.0.1",
-            userAgent: "Test",
-            browser: "Chrome",
-            os: "Windows",
-            device: "desktop",
-            status: "SUCCESS",
-          },
-        ]),
-      } as any);
-      vi.mocked(LoginActivity.countDocuments).mockResolvedValue(1);
+      mockPrisma.loginActivity.findMany.mockResolvedValue([
+        {
+          id: ACT_1,
+          userId: EMP_1,
+          userName: "John",
+          userEmail: "john@avanflix.com",
+          userRole: "EMPLOYEE",
+          employeeId: "EMP-001",
+          department: "Editing",
+          loginAt: new Date(),
+          ipAddress: "127.0.0.1",
+          userAgent: "Test",
+          browser: "Chrome",
+          os: "Windows",
+          device: "desktop",
+          status: "SUCCESS",
+        },
+      ]);
+      mockPrisma.loginActivity.count.mockResolvedValue(1);
 
       const result = await getLoginHistory({
-        userId: "emp-1",
+        userId: EMP_1,
         requestingUserRole: "ADMIN",
-        requestingUserId: "adm-1",
+        requestingUserId: ADM_1,
       });
 
       expect(result.items.length).toBe(1);
@@ -340,7 +320,7 @@ describe("Employee Login Tracking System", () => {
       await expect(
         getLoginHistory({
           requestingUserRole: "EMPLOYEE",
-          requestingUserId: "emp-1",
+          requestingUserId: EMP_1,
         })
       ).rejects.toThrow("FORBIDDEN");
     });

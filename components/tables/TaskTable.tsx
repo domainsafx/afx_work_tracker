@@ -173,11 +173,11 @@ export function TaskTable({
               </div>
 
               {/* Actions */}
-              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
                 {canUpdate && !isClosed && (
-                  <Link href={`/dashboard/tasks/${task._id}`} className="flex-1 min-w-[120px]">
-                    <Button size="sm" variant="outline" className="w-full text-xs h-9">
-                      <Pencil className="h-3.5 w-3.5 mr-1" /> Update Task
+                  <Link href={`/dashboard/tasks/${task._id}`} className="flex-1 min-w-[130px]">
+                    <Button size="sm" variant="outline" className="w-full text-xs h-11 min-h-[44px]">
+                      <Pencil className="h-3.5 w-3.5 mr-1.5" /> Update Task
                     </Button>
                   </Link>
                 )}
@@ -191,15 +191,15 @@ export function TaskTable({
                 )}
 
                 {(role === "ADMIN" || role === "SUPER_ADMIN") && (
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-2">
                     <EditTaskModal
                       task={task}
                       trigger={
                         <Button
                           size="icon"
                           variant="outline"
-                          className="h-9 w-9"
-                          aria-label="Edit task"
+                          className="h-11 w-11 min-h-[44px] min-w-[44px]"
+                          aria-label={`Edit task ${task.title}`}
                         >
                           <Pencil className="h-4 w-4" />
                         </Button>
@@ -209,9 +209,13 @@ export function TaskTable({
                     <Button
                       size="icon"
                       variant="destructive"
-                      className="h-9 w-9"
-                      aria-label="Delete task"
-                      onClick={() => deleteTask(task._id)}
+                      className="h-11 w-11 min-h-[44px] min-w-[44px]"
+                      aria-label={`Delete task ${task.title}`}
+                      onClick={() => {
+                        if (confirm(`Delete task "${task.title}"? This cannot be undone.`)) {
+                          deleteTask(task._id);
+                        }
+                      }}
                     >
                       <Trash2 className="h-4 w-4" />
                     </Button>

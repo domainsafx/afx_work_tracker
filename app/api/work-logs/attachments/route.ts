@@ -1,8 +1,7 @@
 import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
-import connectDB from "@/lib/db";
-import WorkLogCorrectionRequest from "@/models/WorkLogCorrectionRequest";
+import { prisma } from "@/lib/prisma";
 
 const ALLOWED_PREFIX = "work-logs/attachments";
 const PRESIGNED_EXPIRES_IN = 900;
@@ -18,7 +17,8 @@ interface R2Config {
 function getR2Config(): R2Config | null {
   const accessKeyId = process.env.R2_ACCESS_KEY_ID?.trim();
   const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY?.trim();
-  const bucketName = process.env.R2_BUCKET_NAME?.trim() || "avanflix-work-tracker-dev";
+  const bucketName =
+    process.env.R2_BUCKET_NAME?.trim() || "avanflix-work-tracker-dev";
   const accountId = process.env.R2_ACCOUNT_ID?.trim();
   const endpoint =
     process.env.R2_ENDPOINT?.trim() ||
@@ -66,7 +66,9 @@ function createPresignedR2Url(
     .split("/")
     .map((segment) => encodeRfc3986(segment))
     .join("/");
-  const canonicalUri = `${basePath}/${encodeRfc3986(config.bucketName)}/${encodedKey}`;
+  const canonicalUri = `${basePath}/${encodeRfc3986(
+    config.bucketName
+  )}/${encodedKey}`;
 
   const now = new Date();
   const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
@@ -129,7 +131,8 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json();
-    const filename = typeof body?.filename === "string" ? body.filename.trim() : "";
+    const filename =
+      typeof body?.filename === "string" ? body.filename.trim() : "";
     const contentType =
       typeof body?.contentType === "string" ? body.contentType.trim() : "";
 
@@ -140,9 +143,18 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const sanitizedName = filename.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 100);
-    const key = `${ALLOWED_PREFIX}/${crypto.randomUUID()}-${sanitizedName || "attachment"}`;
-    const uploadUrl = createPresignedR2Url(r2Config, "PUT", key, PRESIGNED_EXPIRES_IN);
+    const sanitizedName = filename
+      .replace(/[^a-zA-Z0-9._-]/g, "_")
+      .slice(0, 100);
+    const key = `${ALLOWED_PREFIX}/${crypto.randomUUID()}-${
+      sanitizedName || "attachment"
+    }`;
+    const uploadUrl = createPresignedR2Url(
+      r2Config,
+      "PUT",
+      key,
+      PRESIGNED_EXPIRES_IN
+    );
 
     return NextResponse.json({
       success: true,
@@ -176,19 +188,25 @@ export async function GET(req: NextRequest) {
 
     const key = req.nextUrl.searchParams.get("key")?.trim();
     if (!key || !key.startsWith(`${ALLOWED_PREFIX}/`)) {
-      return NextResponse.json({ error: "Invalid attachment key" }, { status: 400 });
+      return NextResponse.json(
+        { error: "Invalid attachment key" },
+        { status: 400 }
+      );
     }
 
-    await connectDB();
-    const requestDoc = await WorkLogCorrectionRequest.findOne({
-      "attachment.key": key,
-    }).lean();
+    const requestDoc = await prisma.workLogCorrectionRequest.findFirst({
+      where: { attachmentKey: key },
+      select: { employeeId: true, employeeRole: true },
+    });
 
     if (!requestDoc) {
-      return NextResponse.json({ error: "Attachment not found" }, { status: 404 });
+      return NextResponse.json(
+        { error: "Attachment not found" },
+        { status: 404 }
+      );
     }
 
-    const isOwner = String(requestDoc.employee) === session.user.id;
+    const isOwner = requestDoc.employeeId === session.user.id;
     const isSuperAdmin = session.user.role === "SUPER_ADMIN";
     const isAdminReviewingEmployee =
       session.user.role === "ADMIN" && requestDoc.employeeRole === "EMPLOYEE";
@@ -197,7 +215,12 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
-    const downloadUrl = createPresignedR2Url(r2Config, "GET", key, PRESIGNED_EXPIRES_IN);
+    const downloadUrl = createPresignedR2Url(
+      r2Config,
+      "GET",
+      key,
+      PRESIGNED_EXPIRES_IN
+    );
 
     return NextResponse.json({
       success: true,

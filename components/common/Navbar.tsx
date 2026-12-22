@@ -71,23 +71,25 @@ export function Navbar({
 
   return (
     <>
-      <header className="glass sticky top-0 z-30 flex items-center justify-between gap-2 border-b border-border bg-card/80 px-3 py-2.5 sm:px-4 sm:py-3 md:px-6">
+      <header className="glass sticky top-0 z-30 flex items-center justify-between gap-2 border-b border-border bg-card/80 px-2.5 py-2 sm:px-4 sm:py-3 md:px-6">
         {/* Mobile Menu Trigger & Brand */}
         <div className="flex items-center gap-1.5 md:hidden">
           <button
             onClick={() => setOpen(true)}
             aria-label="Open navigation menu"
             aria-expanded={open}
-            className="flex h-10 w-10 items-center justify-center rounded-xl text-foreground transition-colors hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+            className="flex h-11 w-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-foreground transition-colors hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
           >
             <Menu className="h-5 w-5" />
           </button>
 
-          <div className="flex items-center gap-2">
-            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary text-[10px] font-bold text-primary-foreground shadow-sm">
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-[10px] font-bold text-primary-foreground shadow-sm">
               AFX
             </div>
-            <span className="hidden min-[380px]:inline text-sm font-semibold tracking-tight sm:text-base">AFX Digital</span>
+            <span className="hidden min-[380px]:inline text-sm font-semibold tracking-tight sm:text-base">
+              AFX Digital
+            </span>
           </div>
         </div>
 
@@ -98,18 +100,18 @@ export function Navbar({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 sm:gap-2 md:gap-3">
+        <div className="flex items-center gap-1 sm:gap-2 md:gap-3">
           <AvailabilityStatus />
 
           <Link
             href="/dashboard/notifications"
             aria-label="Notifications"
-            className="relative flex h-10 w-10 items-center justify-center rounded-xl transition-colors hover:bg-secondary"
+            className="relative flex h-11 w-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-xl transition-colors hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
           >
-            <Bell className="h-4 w-4 sm:h-5 sm:w-5" />
+            <Bell className="h-5 w-5" />
 
             {unread > 0 && (
-              <span className="absolute 1 top-1 flex h-4 w-4 items-center justify-center rounded-full bg-destructive text-[10px] font-bold text-destructive-foreground">
+              <span className="absolute top-1.5 right-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-destructive text-[10px] font-bold text-destructive-foreground">
                 {unread > 9 ? "9+" : unread}
               </span>
             )}
@@ -133,7 +135,7 @@ export function Navbar({
           <Button
             variant="ghost"
             size="icon"
-            className="h-10 w-10 rounded-xl"
+            className="h-11 w-11 min-h-[44px] min-w-[44px] rounded-xl"
             title="Sign out"
             aria-label="Sign out"
             onClick={() =>
@@ -179,7 +181,7 @@ export function Navbar({
           <button
             onClick={() => setOpen(false)}
             aria-label="Close navigation menu"
-            className="flex h-10 w-10 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+            className="flex h-11 w-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
           >
             <X className="h-5 w-5" />
           </button>

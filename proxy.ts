@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import NextAuth from "next-auth";
 import { authConfig } from "@/auth.config";
 
@@ -16,9 +16,15 @@ const ADMIN_ONLY_PATHS = [
   "/dashboard/admins",
 ];
 
-export default auth((req) => {
+function matchesPathBoundary(pathname: string, routePrefix: string): boolean {
+  return pathname === routePrefix || pathname.startsWith(`${routePrefix}/`);
+}
+
+const authMiddleware = auth((req) => {
   const { nextUrl } = req;
-  const isPublic = PUBLIC_PATHS.some((p) => nextUrl.pathname.startsWith(p));
+  const isPublic = PUBLIC_PATHS.some((p) =>
+    matchesPathBoundary(nextUrl.pathname, p)
+  );
 
   // Allow scheduled cron job invocation if valid CRON_SECRET authorization header is present
   const authHeader = req.headers.get("authorization");
@@ -62,7 +68,9 @@ export default auth((req) => {
   const role = (session.user as any).role as string;
 
   // Route-level role protection for admin-only screens
-  const requiresAdmin = ADMIN_ONLY_PATHS.some((p) => nextUrl.pathname.startsWith(p));
+  const requiresAdmin = ADMIN_ONLY_PATHS.some((p) =>
+    matchesPathBoundary(nextUrl.pathname, p)
+  );
   if (requiresAdmin && role !== "SUPER_ADMIN") {
     if (isApiRoute) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
@@ -71,7 +79,10 @@ export default auth((req) => {
   }
 
   // Employees cannot access the admin task-assignment / employee-management area
-  if (nextUrl.pathname.startsWith("/dashboard/employees") && role === "EMPLOYEE") {
+  if (
+    matchesPathBoundary(nextUrl.pathname, "/dashboard/employees") &&
+    role === "EMPLOYEE"
+  ) {
     if (isApiRoute) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
@@ -81,9 +92,17 @@ export default auth((req) => {
   return NextResponse.next();
 });
 
+export default function proxy(req: NextRequest, event: any) {
+  // Never intercept NextAuth's own API endpoints or auth helper routes with auth()
+  if (matchesPathBoundary(req.nextUrl.pathname, "/api/auth")) {
+    return NextResponse.next();
+  }
+  return (authMiddleware as any)(req, event);
+}
+
 export const config = {
   matcher: [
     "/dashboard/:path*",
-    "/api/:path*",
+    "/api/((?!auth(?:/|$)).*)",
   ],
 };

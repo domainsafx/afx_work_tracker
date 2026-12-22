@@ -1,7 +1,32 @@
-import { connectDB } from "@/lib/db";
-import Task from "@/models/Task";
-import TransferRequest from "@/models/TransferRequest";
+import { prisma } from "@/lib/prisma";
+import { isValidUuid, serializeTask, withMongoId } from "@/lib/prisma-helpers";
 import type { UserRole } from "@/types";
+
+function serializeTransfer(row: any) {
+  return {
+    _id: row.id,
+    id: row.id,
+    task: row.task
+      ? row.task.assignedToId !== undefined
+        ? serializeTask(row.task)
+        : withMongoId(row.task)
+      : row.taskId,
+    requestedBy: row.requestedById,
+    requestedByName: row.requestedByName,
+    requestedByRole: row.requestedByRole,
+    transferTo: row.transferToId,
+    transferToName: row.transferToName,
+    reason: row.reason,
+    requestedAt: row.requestedAt,
+    status: row.status,
+    approvedBy: row.approvedById ?? undefined,
+    approvedByName: row.approvedByName ?? undefined,
+    approvedDate: row.approvedDate ?? undefined,
+    previousAssignee: row.previousAssigneeId,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
 
 export const transferService = {
   async create(input: {
@@ -12,68 +37,85 @@ export const transferService = {
     requester: { id: string; name: string; role: UserRole };
     previousAssignee: string;
   }) {
-    await connectDB();
+    const request = await prisma.$transaction(async (tx) => {
+      const created = await tx.transferRequest.create({
+        data: {
+          taskId: input.taskId,
+          requestedById: input.requester.id,
+          requestedByName: input.requester.name,
+          requestedByRole: input.requester.role,
+          transferToId: input.transferTo,
+          transferToName: input.transferToName,
+          reason: input.reason,
+          status: "PENDING",
+          previousAssigneeId: input.previousAssignee,
+        },
+      });
 
-    const request = await TransferRequest.create({
-      task: input.taskId,
-      requestedBy: input.requester.id,
-      requestedByName: input.requester.name,
-      requestedByRole: input.requester.role,
-      transferTo: input.transferTo,
-      transferToName: input.transferToName,
-      reason: input.reason,
-      status: "PENDING",
-      previousAssignee: input.previousAssignee,
-    });
-
-    await Task.findByIdAndUpdate(input.taskId, {
-      $push: {
-        timeline: {
+      await tx.taskTimelineEntry.create({
+        data: {
+          taskId: input.taskId,
           timestamp: new Date(),
-          author: input.requester.id,
+          authorId: input.requester.id,
           authorName: input.requester.name,
           action: "Transfer requested",
           note: `To ${input.transferToName}: ${input.reason}`,
         },
-      },
+      });
+
+      return created;
     });
 
-    return request.toObject();
+    return serializeTransfer(request);
   },
 
   async findById(id: string) {
-    await connectDB();
-    return TransferRequest.findById(id).populate("task").lean();
+    if (!isValidUuid(id)) return null;
+    const row = await prisma.transferRequest.findUnique({
+      where: { id },
+      include: { task: true },
+    });
+    return row ? serializeTransfer(row) : null;
   },
 
   async listForTask(taskId: string) {
-    await connectDB();
-    return TransferRequest.find({ task: taskId }).populate("task", "title").sort({ createdAt: -1 }).lean();
+    if (!isValidUuid(taskId)) return [];
+    const rows = await prisma.transferRequest.findMany({
+      where: { taskId },
+      include: { task: { select: { id: true, title: true } } },
+      orderBy: { createdAt: "desc" },
+    });
+    return rows.map(serializeTransfer);
   },
 
   /**
    * Requests awaiting a decision from this approver. Admins see employee-initiated
-   * requests; Super Admin sees admin-initiated requests (and can also see everything).
+   * requests; Super Admin sees admin-initiated requests.
    */
   async listPendingForApprover(role: UserRole) {
-    await connectDB();
-    const roleFilter =
-      role === "SUPER_ADMIN"
-        ? { requestedByRole: "ADMIN" }
-        : { requestedByRole: "EMPLOYEE" };
+    const requestedByRole: UserRole =
+      role === "SUPER_ADMIN" ? "ADMIN" : "EMPLOYEE";
 
-    return TransferRequest.find({ status: "PENDING", ...roleFilter })
-      .populate("task", "title deadline status")
-      .sort({ createdAt: -1 })
-      .lean();
+    const rows = await prisma.transferRequest.findMany({
+      where: { status: "PENDING", requestedByRole },
+      include: {
+        task: { select: { id: true, title: true, deadline: true, status: true } },
+      },
+      orderBy: { createdAt: "desc" },
+    });
+    return rows.map(serializeTransfer);
   },
 
   async listMine(userId: string) {
-    await connectDB();
-    return TransferRequest.find({ requestedBy: userId })
-      .populate("task", "title deadline status")
-      .sort({ createdAt: -1 })
-      .lean();
+    if (!isValidUuid(userId)) return [];
+    const rows = await prisma.transferRequest.findMany({
+      where: { requestedById: userId },
+      include: {
+        task: { select: { id: true, title: true, deadline: true, status: true } },
+      },
+      orderBy: { createdAt: "desc" },
+    });
+    return rows.map(serializeTransfer);
   },
 
   async decide(
@@ -81,44 +123,55 @@ export const transferService = {
     decision: "APPROVED" | "REJECTED",
     approver: { id: string; name: string }
   ) {
-    await connectDB();
-    const request: any = await TransferRequest.findById(id);
-    if (!request) return null;
-    if (request.status !== "PENDING") return request.toObject();
+    if (!isValidUuid(id)) return null;
 
-    request.status = decision;
-    request.approvedBy = approver.id;
-    request.approvedByName = approver.name;
-    request.approvedDate = new Date();
-    await request.save();
+    const result = await prisma.$transaction(async (tx) => {
+      const existing = await tx.transferRequest.findUnique({ where: { id } });
+      if (!existing) return null;
+      if (existing.status !== "PENDING") return existing;
 
-    if (decision === "APPROVED") {
-      await Task.findByIdAndUpdate(request.task, {
-        assignedTo: request.transferTo,
-        $push: {
-          timeline: {
-            timestamp: new Date(),
-            author: approver.id,
-            authorName: approver.name,
-            action: `Transfer approved`,
-            note: `Transferred to ${request.transferToName}`,
-          },
+      const now = new Date();
+      const updated = await tx.transferRequest.update({
+        where: { id },
+        data: {
+          status: decision,
+          approvedById: approver.id,
+          approvedByName: approver.name,
+          approvedDate: now,
         },
       });
-    } else {
-      await Task.findByIdAndUpdate(request.task, {
-        $push: {
-          timeline: {
-            timestamp: new Date(),
-            author: approver.id,
+
+      if (decision === "APPROVED") {
+        await tx.task.update({
+          where: { id: existing.taskId },
+          data: { assignedToId: existing.transferToId },
+        });
+        await tx.taskTimelineEntry.create({
+          data: {
+            taskId: existing.taskId,
+            timestamp: now,
+            authorId: approver.id,
+            authorName: approver.name,
+            action: "Transfer approved",
+            note: `Transferred to ${existing.transferToName}`,
+          },
+        });
+      } else {
+        await tx.taskTimelineEntry.create({
+          data: {
+            taskId: existing.taskId,
+            timestamp: now,
+            authorId: approver.id,
             authorName: approver.name,
             action: "Transfer rejected",
-            note: `Requested transfer to ${request.transferToName} was rejected`,
+            note: `Requested transfer to ${existing.transferToName} was rejected`,
           },
-        },
-      });
-    }
+        });
+      }
 
-    return request.toObject();
+      return updated;
+    });
+
+    return result ? serializeTransfer(result) : null;
   },
 };

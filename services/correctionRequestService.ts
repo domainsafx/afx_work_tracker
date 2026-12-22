@@ -1,16 +1,12 @@
-import mongoose from "mongoose";
-import { connectDB } from "@/lib/db";
-import User from "@/models/User";
-import { WorkLog, type IWorkLogActivity } from "@/models/WorkLog";
-import Attendance from "@/models/Attendance";
-import AttendanceAuditLog from "@/models/AttendanceAuditLog";
-import LeaveRequest from "@/models/LeaveRequest";
-import Holiday from "@/models/Holiday";
-import WorkLogCorrectionRequest, {
-  type ICorrectionAttachment,
-} from "@/models/WorkLogCorrectionRequest";
+import { prisma } from "@/lib/prisma";
+import {
+  isUniqueConstraintError,
+  isValidUuid,
+  serializeCorrectionRequest,
+} from "@/lib/prisma-helpers";
 import { notificationService } from "@/services/notificationService";
 import type { UserRole } from "@/types";
+import type { WorkLogStatus } from "@/generated/prisma/enums";
 import { canReviewCorrectionOf } from "@/utils/permissions";
 import {
   getISTDateKey,
@@ -20,49 +16,12 @@ import {
   isSundayDateKey,
 } from "@/lib/timezone";
 
-/**
- * Executes multi-document database mutations inside a MongoDB ACID transaction
- * when supported (Atlas / Replica Set), with automatic graceful fallback for
- * standalone local development servers where replica-set transactions are disabled.
- */
-async function runInTransaction<T>(
-  fn: (session: mongoose.ClientSession | undefined) => Promise<T>
-): Promise<T> {
-  if (
-    mongoose.connection?.readyState !== 1 ||
-    typeof mongoose.startSession !== "function"
-  ) {
-    return fn(undefined);
-  }
-
-  let dbSession: mongoose.ClientSession | undefined;
-  try {
-    dbSession = await mongoose.startSession();
-  } catch {
-    return fn(undefined);
-  }
-
-  try {
-    let result!: T;
-    await dbSession.withTransaction(async () => {
-      result = await fn(dbSession);
-    });
-    return result;
-  } catch (err: any) {
-    if (
-      err?.code === 20 ||
-      /replica set|transaction numbers|sessions are not supported|withTransaction/i.test(
-        err?.message || ""
-      )
-    ) {
-      return fn(undefined);
-    }
-    throw err;
-  } finally {
-    if (dbSession && typeof dbSession.endSession === "function") {
-      await dbSession.endSession();
-    }
-  }
+export interface ICorrectionAttachmentInput {
+  key?: string;
+  url?: string;
+  filename?: string;
+  contentType?: string;
+  size?: number;
 }
 
 export interface CreateCorrectionRequestInput {
@@ -78,8 +37,13 @@ export interface CreateCorrectionRequestInput {
     status?: "WORKING" | "COMPLETED" | "DELAYED" | "ON_HOLD";
     durationMinutes?: number;
   }>;
-  attachment?: ICorrectionAttachment;
+  attachment?: ICorrectionAttachmentInput;
 }
+
+const correctionInclude = {
+  tasks: { select: { taskId: true } },
+  activities: { orderBy: { sortOrder: "asc" as const } },
+};
 
 export const correctionRequestService = {
   /**
@@ -90,10 +54,10 @@ export const correctionRequestService = {
     requester: { id: string; role: UserRole },
     now: Date = new Date()
   ) {
-    await connectDB();
-
     if (requester.role === "SUPER_ADMIN") {
-      throw new Error("Super Admin accounts do not submit worklog correction requests.");
+      throw new Error(
+        "Super Admin accounts do not submit worklog correction requests."
+      );
     }
 
     const dateKey = getISTDateKey(input.date);
@@ -112,64 +76,88 @@ export const correctionRequestService = {
     const canonicalDate = parseDateKeyToCanonicalDate(dateKey);
     const bounds = getCanonicalDateBounds(dateKey);
 
-    const user = await User.findById(requester.id)
-      .select("name email employeeId role department joiningDate endDate isActive")
-      .lean();
+    const user = isValidUuid(requester.id)
+      ? await prisma.user.findUnique({
+          where: { id: requester.id },
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            employeeId: true,
+            role: true,
+            department: true,
+            joiningDate: true,
+            endDate: true,
+            isActive: true,
+          },
+        })
+      : null;
 
     if (!user || !user.isActive) {
       throw new Error("Active employee account not found.");
     }
 
-    if ((user as any).joiningDate) {
-      const joinKey = getISTDateKey((user as any).joiningDate);
-      if (dateKey < joinKey) {
-        throw new Error("Requested date is before your joining date.");
-      }
+    if (user.joiningDate && dateKey < getISTDateKey(user.joiningDate)) {
+      throw new Error("Requested date is before your employment joining date.");
     }
 
-    if ((user as any).endDate) {
-      const endKey = getISTDateKey((user as any).endDate);
-      if (dateKey > endKey) {
-        throw new Error("Requested date is after your employment end date.");
-      }
+    if (user.endDate && dateKey > getISTDateKey(user.endDate)) {
+      throw new Error("Requested date is after your employment end date.");
     }
 
-    const holiday = await Holiday.findOne({
-      date: { $gte: bounds.start, $lt: bounds.endExclusive },
-    }).lean();
+    const holiday = await prisma.holiday.findFirst({
+      where: { date: { gte: bounds.start, lt: bounds.endExclusive } },
+      select: { id: true, title: true },
+    });
 
     if (holiday) {
-      throw new Error(`Cannot request correction for company holiday (${holiday.title}).`);
+      throw new Error(
+        `Correction requests are not needed for company holidays (${holiday.title}).`
+      );
     }
 
-    const approvedLeave = await LeaveRequest.findOne({
-      requestedBy: requester.id,
-      status: "APPROVED",
-      leaveFrom: { $lt: bounds.endExclusive },
-      leaveTo: { $gte: bounds.start },
-    }).lean();
+    const approvedLeave = await prisma.leaveRequest.findFirst({
+      where: {
+        requestedById: requester.id,
+        status: "APPROVED",
+        leaveFrom: { lt: bounds.endExclusive },
+        leaveTo: { gte: bounds.start },
+      },
+      select: { id: true },
+    });
 
     if (approvedLeave) {
-      throw new Error("Cannot submit a worklog correction request for an approved leave date.");
+      throw new Error(
+        "You already have an approved leave request for this date."
+      );
     }
 
-    const existingWorkLog = await WorkLog.findOne({
-      employee: requester.id,
-      $or: [
-        { dateKey },
-        { date: { $gte: bounds.start, $lt: bounds.endExclusive } },
-      ],
-    }).lean();
+    const existingWorkLog = await prisma.workLog.findFirst({
+      where: {
+        employeeId: requester.id,
+        OR: [
+          { dateKey },
+          { date: { gte: bounds.start, lt: bounds.endExclusive } },
+        ],
+      },
+      select: { id: true },
+    });
 
     if (existingWorkLog) {
-      throw new Error(`A worklog already exists for ${dateKey} (IST).`);
+      throw new Error(
+        `A worklog already exists for ${dateKey} (IST). Duplicate worklogs are not allowed.`
+      );
     }
 
-    const existingPendingOrApproved = await WorkLogCorrectionRequest.findOne({
-      employee: requester.id,
-      dateKey,
-      status: { $in: ["PENDING", "APPROVED"] },
-    }).lean();
+    const existingPendingOrApproved =
+      await prisma.workLogCorrectionRequest.findFirst({
+        where: {
+          employeeId: requester.id,
+          dateKey,
+          status: { in: ["PENDING", "APPROVED"] },
+        },
+        select: { id: true, status: true },
+      });
 
     if (existingPendingOrApproved) {
       throw new Error(
@@ -177,86 +165,127 @@ export const correctionRequestService = {
       );
     }
 
-    const existingAttendance = await Attendance.findOne({
-      employee: requester.id,
-      dateKey,
-    }).lean();
+    const existingAttendance = await prisma.attendance.findUnique({
+      where: { employeeId_dateKey: { employeeId: requester.id, dateKey } },
+      select: { status: true },
+    });
 
-    const activities: IWorkLogActivity[] = Array.isArray(input.activities)
+    const activities = Array.isArray(input.activities)
       ? input.activities
           .filter((a) => a && a.title?.trim())
           .map((a) => ({
             title: a.title.trim(),
             description: a.description?.trim() ?? "",
-            task: a.task && a.task.trim() ? a.task.trim() : undefined,
-            status: a.status ?? "COMPLETED",
-            durationMinutes: a.durationMinutes,
+            taskId: a.task && isValidUuid(a.task.trim()) ? a.task.trim() : null,
+            status: (a.status ?? "COMPLETED") as WorkLogStatus,
+            durationMinutes: a.durationMinutes ?? null,
           }))
       : [];
 
+    const taskIds = Array.from(
+      new Set((input.tasks ?? []).filter((t) => Boolean(t) && isValidUuid(t)))
+    );
+
+    const hasAttachment = Boolean(
+      input.attachment?.url || input.attachment?.key
+    );
+
     let created;
     try {
-      created = await WorkLogCorrectionRequest.create({
-        employee: requester.id,
-        employeeName: (user as any).name,
-        employeeCode: (user as any).employeeId || undefined,
-        employeeRole: (user as any).role,
-        department: (user as any).department || undefined,
-        date: canonicalDate,
-        dateKey,
-        reason: input.reason.trim(),
-        workPerformed: input.workPerformed.trim(),
-        tasks: (input.tasks ?? []).filter(Boolean),
-        taskReferenceText: input.taskReferenceText?.trim() || undefined,
-        activities,
-        attachment: input.attachment?.url || input.attachment?.key ? input.attachment : undefined,
-        attendanceStatusAtRequest: existingAttendance?.status ?? "MISSING",
-        status: "PENDING",
-        submittedAt: now,
+      created = await prisma.workLogCorrectionRequest.create({
+        data: {
+          employeeId: requester.id,
+          employeeName: user.name,
+          employeeCode: user.employeeId || null,
+          employeeRole: user.role,
+          department: user.department || null,
+          date: canonicalDate,
+          dateKey,
+          reason: input.reason.trim(),
+          workPerformed: input.workPerformed.trim(),
+          taskReferenceText: input.taskReferenceText?.trim() || null,
+          attachmentKey: hasAttachment ? input.attachment?.key?.trim() || null : null,
+          attachmentUrl: hasAttachment ? input.attachment?.url?.trim() || null : null,
+          attachmentFilename: hasAttachment
+            ? input.attachment?.filename?.trim() || null
+            : null,
+          attachmentContentType: hasAttachment
+            ? input.attachment?.contentType?.trim() || null
+            : null,
+          attachmentSize: hasAttachment ? input.attachment?.size ?? null : null,
+          attendanceStatusAtRequest: existingAttendance?.status ?? "MISSING",
+          status: "PENDING",
+          submittedAt: now,
+          ...(taskIds.length > 0
+            ? {
+                tasks: {
+                  createMany: {
+                    data: taskIds.map((taskId) => ({ taskId })),
+                    skipDuplicates: true,
+                  },
+                },
+              }
+            : {}),
+          ...(activities.length > 0
+            ? {
+                activities: {
+                  create: activities.map((act, idx) => ({
+                    ...act,
+                    sortOrder: idx,
+                  })),
+                },
+              }
+            : {}),
+        },
+        include: correctionInclude,
       });
-    } catch (err: any) {
-      if (err?.code === 11000) {
-        throw new Error(`A pending correction request already exists for ${dateKey}.`);
+    } catch (err) {
+      if (isUniqueConstraintError(err)) {
+        throw new Error(
+          `A pending correction request already exists for ${dateKey}.`
+        );
       }
       throw err;
     }
 
-    // Notify authorized reviewers (Super Admins always; Admins if requester is EMPLOYEE)
     const reviewerRoles: UserRole[] =
-      (user as any).role === "EMPLOYEE" ? ["SUPER_ADMIN", "ADMIN"] : ["SUPER_ADMIN"];
-    const reviewers = await User.find({
-      isActive: true,
-      role: { $in: reviewerRoles },
-      _id: { $ne: requester.id },
-    })
-      .select("_id")
-      .lean();
+      user.role === "EMPLOYEE" ? ["SUPER_ADMIN", "ADMIN"] : ["SUPER_ADMIN"];
+
+    const reviewers = await prisma.user.findMany({
+      where: {
+        isActive: true,
+        role: { in: reviewerRoles },
+        id: { not: requester.id },
+      },
+      select: { id: true },
+    });
 
     await Promise.all(
-      reviewers.map((rev: any) =>
+      reviewers.map((rev) =>
         notificationService.create({
-          recipient: String(rev._id),
+          recipient: rev.id,
           title: "New Worklog Correction Request",
-          message: `${(user as any).name} submitted a worklog correction request for ${dateKey} (IST).`,
+          message: `${user.name} submitted a worklog correction request for ${dateKey} (IST).`,
           type: "WORKLOG_CORRECTION_SUBMITTED",
-          dedupeKey: `corr-submitted:${created._id}:${String(rev._id)}`,
+          dedupeKey: `corr-submitted:${created.id}:${rev.id}`,
         })
       )
     );
 
-    return created.toObject ? created.toObject() : created;
+    return serializeCorrectionRequest(created);
   },
 
   async findById(id: string) {
-    await connectDB();
-    return WorkLogCorrectionRequest.findById(id).lean();
+    if (!isValidUuid(id)) return null;
+    const row = await prisma.workLogCorrectionRequest.findUnique({
+      where: { id },
+      include: correctionInclude,
+    });
+    return serializeCorrectionRequest(row);
   },
 
   /**
-   * Lists correction requests scoped strictly by RBAC:
-   * - EMPLOYEE: only their own requests.
-   * - ADMIN: EMPLOYEE requests within authorized scope.
-   * - SUPER_ADMIN: all requests across organization.
+   * Lists correction requests scoped strictly by RBAC.
    */
   async listRequests(
     filters: {
@@ -269,55 +298,51 @@ export const correctionRequestService = {
     } = {},
     requester: { id: string; role: UserRole }
   ) {
-    await connectDB();
-
-    const query: Record<string, any> = {};
+    const where: any = {};
 
     if (requester.role === "EMPLOYEE") {
-      query.employee = requester.id;
+      where.employeeId = requester.id;
     } else if (requester.role === "ADMIN") {
       if (filters.employeeId) {
         if (filters.employeeId === requester.id) {
-          query.employee = requester.id;
+          where.employeeId = requester.id;
         } else {
-          query.employee = filters.employeeId;
-          query.employeeRole = "EMPLOYEE";
+          where.employeeId = filters.employeeId;
+          where.employeeRole = "EMPLOYEE";
         }
       } else {
-        query.$or = [
+        where.OR = [
           { employeeRole: "EMPLOYEE" },
-          { employee: requester.id },
+          { employeeId: requester.id },
         ];
       }
-    } else {
-      // SUPER_ADMIN global access
-      if (filters.employeeId) {
-        query.employee = filters.employeeId;
-      }
+    } else if (filters.employeeId) {
+      where.employeeId = filters.employeeId;
     }
 
     if (filters.status && filters.status !== "ALL") {
-      query.status = filters.status;
+      where.status = filters.status;
     }
 
     if (filters.department && filters.department !== "ALL") {
-      query.department = filters.department;
+      where.department = filters.department;
     }
 
     if (filters.search && filters.search.trim()) {
       const s = filters.search.trim();
       const searchCond = {
-        $or: [
-          { employeeName: { $regex: s, $options: "i" } },
-          { employeeCode: { $regex: s, $options: "i" } },
-          { reason: { $regex: s, $options: "i" } },
+        OR: [
+          { employeeName: { contains: s, mode: "insensitive" } },
+          { employeeCode: { contains: s, mode: "insensitive" } },
+          { reason: { contains: s, mode: "insensitive" } },
         ],
       };
-      if (query.$or) {
-        query.$and = [{ $or: query.$or }, searchCond];
-        delete query.$or;
+
+      if (where.OR) {
+        where.AND = [{ OR: where.OR }, searchCond];
+        delete where.OR;
       } else {
-        Object.assign(query, searchCond);
+        Object.assign(where, searchCond);
       }
     }
 
@@ -326,22 +351,18 @@ export const correctionRequestService = {
     const skip = (safePage - 1) * safeLimit;
 
     const [items, total] = await Promise.all([
-      WorkLogCorrectionRequest.find(query)
-        .sort({ submittedAt: -1 })
-        .skip(skip)
-        .limit(safeLimit)
-        .lean(),
-      WorkLogCorrectionRequest.countDocuments(query),
+      prisma.workLogCorrectionRequest.findMany({
+        where,
+        include: correctionInclude,
+        orderBy: { submittedAt: "desc" },
+        skip,
+        take: safeLimit,
+      }),
+      prisma.workLogCorrectionRequest.count({ where }),
     ]);
 
     return {
-      items: items.map((item: any) => ({
-        ...item,
-        _id: String(item._id),
-        employee: String(item.employee),
-        reviewedBy: item.reviewedBy ? String(item.reviewedBy) : null,
-        createdWorkLog: item.createdWorkLog ? String(item.createdWorkLog) : null,
-      })),
+      items: items.map((item) => serializeCorrectionRequest(item)!),
       pagination: {
         total,
         page: safePage,
@@ -352,11 +373,7 @@ export const correctionRequestService = {
   },
 
   /**
-   * Admin / Super Admin reviews a pending correction request.
-   * On APPROVED: runs transactionally to create the missing WorkLog, update
-   * Attendance to PRESENT (source: CORRECTION_APPROVAL), preserve original
-   * auto-leave audit event, append CORRECTION_APPROVED audit log, and mark approved.
-   * On REJECTED: retains LEAVE attendance status, appends CORRECTION_REJECTED audit event.
+   * Admin / Super Admin reviews a pending correction request inside an ACID PostgreSQL transaction.
    */
   async reviewRequest(
     requestId: string,
@@ -364,21 +381,27 @@ export const correctionRequestService = {
     reviewer: { id: string; name: string; role: UserRole },
     now: Date = new Date()
   ) {
-    await connectDB();
+    if (!isValidUuid(requestId)) {
+      throw new Error("NOT_FOUND: Correction request not found.");
+    }
 
-    const request = await WorkLogCorrectionRequest.findById(requestId).lean();
+    const request = await prisma.workLogCorrectionRequest.findUnique({
+      where: { id: requestId },
+      include: correctionInclude,
+    });
+
     if (!request) {
       throw new Error("NOT_FOUND: Correction request not found.");
     }
 
-    const targetEmployeeId = String(request.employee);
+    const targetEmployeeId = request.employeeId;
 
     if (
       !canReviewCorrectionOf(
         reviewer.role,
         reviewer.id,
         targetEmployeeId,
-        request.employeeRole
+        request.employeeRole as UserRole
       )
     ) {
       throw new Error(
@@ -387,201 +410,266 @@ export const correctionRequestService = {
     }
 
     if (request.status !== "PENDING") {
-      throw new Error("INVALID_STATE: This correction request has already been processed.");
+      throw new Error(
+        "INVALID_STATE: This correction request has already been processed."
+      );
     }
 
     const remarks = decision.reviewRemarks?.trim() ?? "";
 
     if (decision.status === "REJECTED") {
-      const updated = await WorkLogCorrectionRequest.findOneAndUpdate(
-        { _id: requestId, status: "PENDING" },
-        {
-          $set: {
+      const updated = await prisma.$transaction(async (tx) => {
+        const lockCount = await tx.workLogCorrectionRequest.updateMany({
+          where: { id: requestId, status: "PENDING" },
+          data: {
             status: "REJECTED",
-            reviewedBy: reviewer.id,
+            reviewedById: reviewer.id,
             reviewedByName: reviewer.name,
             reviewedAt: now,
             reviewRemarks: remarks || "Rejected by reviewer",
           },
-        },
-        { new: true }
-      ).lean();
+        });
 
-      if (!updated) {
-        throw new Error("INVALID_STATE: This correction request has already been processed.");
-      }
+        if (lockCount.count === 0) {
+          throw new Error(
+            "INVALID_STATE: This correction request has already been processed."
+          );
+        }
 
-      const existingAttendance = await Attendance.findOne({
-        employee: targetEmployeeId,
-        dateKey: request.dateKey,
-      }).lean();
+        const existingAttendance = await tx.attendance.findUnique({
+          where: {
+            employeeId_dateKey: {
+              employeeId: targetEmployeeId,
+              dateKey: request.dateKey,
+            },
+          },
+          select: { id: true, status: true },
+        });
 
-      const preservedStatus = existingAttendance?.status ?? request.attendanceStatusAtRequest ?? "LEAVE";
+        const preservedStatus =
+          existingAttendance?.status ??
+          request.attendanceStatusAtRequest ??
+          "LEAVE";
 
-      await AttendanceAuditLog.create({
-        attendance: existingAttendance?._id ?? null,
-        employee: targetEmployeeId,
-        employeeName: request.employeeName,
-        date: request.date,
-        dateKey: request.dateKey,
-        actor: reviewer.id,
-        actorName: reviewer.name,
-        actorRole: reviewer.role,
-        action: "CORRECTION_REJECTED",
-        source: "CORRECTION_APPROVAL",
-        previousStatus: preservedStatus,
-        newStatus: preservedStatus,
-        reason: remarks || "Worklog correction request rejected; leave status retained.",
-        correctionRequest: request._id,
-        occurredAt: now,
+        await tx.attendanceAuditLog.create({
+          data: {
+            attendanceId: existingAttendance?.id ?? null,
+            employeeId: targetEmployeeId,
+            employeeName: request.employeeName,
+            date: request.date,
+            dateKey: request.dateKey,
+            actorId: reviewer.id,
+            actorName: reviewer.name,
+            actorRole: reviewer.role,
+            action: "CORRECTION_REJECTED",
+            source: "CORRECTION_APPROVAL",
+            previousStatus: preservedStatus,
+            newStatus: preservedStatus,
+            reason:
+              remarks ||
+              "Worklog correction request rejected; leave status retained.",
+            correctionRequestId: request.id,
+            occurredAt: now,
+          },
+        });
+
+        return tx.workLogCorrectionRequest.findUnique({
+          where: { id: requestId },
+          include: correctionInclude,
+        });
       });
 
       await notificationService.create({
         recipient: targetEmployeeId,
         title: `Worklog Correction Rejected (${request.dateKey})`,
-        message: `Your worklog correction request for ${request.dateKey} (IST) was rejected by ${reviewer.name}.${remarks ? ` Remarks: ${remarks}` : ""}`,
+        message: `Your worklog correction request for ${request.dateKey} (IST) was rejected by ${reviewer.name}.${
+          remarks ? ` Remarks: ${remarks}` : ""
+        }`,
         type: "WORKLOG_CORRECTION_REJECTED",
         dedupeKey: `corr-rejected:${requestId}`,
       });
 
-      return updated;
+      return serializeCorrectionRequest(updated);
     }
 
-    // APPROVED: Execute atomically inside a MongoDB transaction
-    const approvedResult = await runInTransaction(async (session) => {
+    // APPROVED: Execute atomically inside a PostgreSQL ACID transaction
+    const approvedResult = await prisma.$transaction(async (tx) => {
       const bounds = getCanonicalDateBounds(request.dateKey);
 
-      // 1. Re-validate employee and date
-      const employeeQuery = User.findById(targetEmployeeId).select("name employeeId department isActive");
-      const employee = session
-        ? await employeeQuery.session(session).lean()
-        : await employeeQuery.lean();
+      const lockCount = await tx.workLogCorrectionRequest.updateMany({
+        where: { id: requestId, status: "PENDING" },
+        data: {
+          status: "APPROVED",
+          reviewedById: reviewer.id,
+          reviewedByName: reviewer.name,
+          reviewedAt: now,
+          reviewRemarks: remarks || "Approved",
+        },
+      });
+
+      if (lockCount.count === 0) {
+        throw new Error(
+          "INVALID_STATE: Correction request could not be locked for approval."
+        );
+      }
+
+      const employee = await tx.user.findUnique({
+        where: { id: targetEmployeeId },
+        select: {
+          id: true,
+          name: true,
+          employeeId: true,
+          department: true,
+          isActive: true,
+        },
+      });
 
       if (!employee) {
         throw new Error("Target employee record no longer exists.");
       }
 
-      const dupWorkLogQuery = WorkLog.findOne({
-        employee: targetEmployeeId,
-        $or: [
-          { dateKey: request.dateKey },
-          { date: { $gte: bounds.start, $lt: bounds.endExclusive } },
-        ],
+      const dupWorkLog = await tx.workLog.findFirst({
+        where: {
+          employeeId: targetEmployeeId,
+          OR: [
+            { dateKey: request.dateKey },
+            { date: { gte: bounds.start, lt: bounds.endExclusive } },
+          ],
+        },
+        select: { id: true },
       });
-      const dupWorkLog = session
-        ? await dupWorkLogQuery.session(session).lean()
-        : await dupWorkLogQuery.lean();
 
       if (dupWorkLog) {
-        throw new Error(`A worklog already exists for ${request.dateKey} (IST).`);
+        throw new Error(
+          `A worklog already exists for ${request.dateKey} (IST).`
+        );
       }
 
-      // 2. Create missing WorkLog from approved correction details
-      const workLogPayload = {
-        employee: targetEmployeeId,
-        date: parseDateKeyToCanonicalDate(request.dateKey),
-        dateKey: request.dateKey,
-        tasks: request.tasks ?? [],
-        activities: request.activities ?? [],
-        summary: request.workPerformed,
-        notes: request.taskReferenceText
-          ? `Task/Project Ref: ${request.taskReferenceText}`
-          : "",
-        source: "CORRECTION_REQUEST" as const,
-        correctionRequest: request._id,
-        submittedAt: now,
-        lastUpdatedAt: now,
-      };
+      const canonicalDate = parseDateKeyToCanonicalDate(request.dateKey);
+      const taskIds = request.tasks.map((t) => t.taskId);
 
-      const createdWorkLogArr = session
-        ? await WorkLog.create([workLogPayload], { session })
-        : [await WorkLog.create(workLogPayload)];
-      const createdWorkLog = createdWorkLogArr[0];
-
-      // 3. Look up previous attendance to record exact previousStatus
-      const prevAttQuery = Attendance.findOne({
-        employee: targetEmployeeId,
-        dateKey: request.dateKey,
+      const createdWorkLog = await tx.workLog.create({
+        data: {
+          employeeId: targetEmployeeId,
+          date: canonicalDate,
+          dateKey: request.dateKey,
+          summary: request.workPerformed,
+          notes: request.taskReferenceText
+            ? `Task/Project Ref: ${request.taskReferenceText}`
+            : "",
+          source: "CORRECTION_REQUEST",
+          correctionRequestId: request.id,
+          submittedAt: now,
+          lastUpdatedAt: now,
+          ...(taskIds.length > 0
+            ? {
+                tasks: {
+                  createMany: {
+                    data: taskIds.map((taskId) => ({ taskId })),
+                    skipDuplicates: true,
+                  },
+                },
+              }
+            : {}),
+          ...(request.activities.length > 0
+            ? {
+                activities: {
+                  create: request.activities.map((act, idx) => ({
+                    title: act.title,
+                    description: act.description,
+                    taskId: act.taskId ?? null,
+                    status: act.status,
+                    durationMinutes: act.durationMinutes ?? null,
+                    sortOrder: idx,
+                  })),
+                },
+              }
+            : {}),
+        },
       });
-      const prevAtt = session
-        ? await prevAttQuery.session(session).lean()
-        : await prevAttQuery.lean();
 
-      const previousStatus = prevAtt?.status ?? request.attendanceStatusAtRequest ?? "LEAVE";
-
-      // 4. Update/Upsert Attendance -> PRESENT
-      const updatedAtt = await Attendance.findOneAndUpdate(
-        { employee: targetEmployeeId, dateKey: request.dateKey },
-        {
-          $set: {
-            employee: targetEmployeeId,
-            employeeName: (employee as any).name,
-            employeeCode: (employee as any).employeeId || undefined,
-            department: (employee as any).department || undefined,
-            date: parseDateKeyToCanonicalDate(request.dateKey),
+      const prevAtt = await tx.attendance.findUnique({
+        where: {
+          employeeId_dateKey: {
+            employeeId: targetEmployeeId,
             dateKey: request.dateKey,
-            status: "PRESENT",
-            source: "CORRECTION_APPROVAL",
-            workLog: createdWorkLog._id,
-            correctionRequest: request._id,
-            approvedBy: reviewer.id,
-            approvedByName: reviewer.name,
-            markedAt: now,
-            notes: remarks
-              ? `Corrected to PRESENT via approval: ${remarks}`
-              : "Corrected to PRESENT via approved worklog correction request",
           },
         },
-        { upsert: true, new: true, ...(session ? { session } : {}) }
-      ).lean();
+        select: { status: true },
+      });
 
-      // 5. Append immutable audit entry (preserving original AUTO_MARKED_LEAVE log intact!)
-      const auditPayload = {
-        attendance: updatedAtt?._id ?? null,
-        employee: targetEmployeeId,
-        employeeName: (employee as any).name,
-        date: parseDateKeyToCanonicalDate(request.dateKey),
-        dateKey: request.dateKey,
-        actor: reviewer.id,
-        actorName: reviewer.name,
-        actorRole: reviewer.role,
-        action: "CORRECTION_APPROVED" as const,
-        source: "CORRECTION_APPROVAL",
-        previousStatus,
-        newStatus: "PRESENT",
-        reason: remarks || `Correction request approved (${request.reason})`,
-        correctionRequest: request._id,
-        workLog: createdWorkLog._id,
-        occurredAt: now,
-      };
+      const previousStatus =
+        prevAtt?.status ?? request.attendanceStatusAtRequest ?? "LEAVE";
 
-      if (session) {
-        await AttendanceAuditLog.create([auditPayload], { session });
-      } else {
-        await AttendanceAuditLog.create(auditPayload);
-      }
-
-      // 6. Mark correction request APPROVED
-      const updatedReq = await WorkLogCorrectionRequest.findOneAndUpdate(
-        { _id: requestId, status: "PENDING" },
-        {
-          $set: {
-            status: "APPROVED",
-            reviewedBy: reviewer.id,
-            reviewedByName: reviewer.name,
-            reviewedAt: now,
-            reviewRemarks: remarks || "Approved",
-            createdWorkLog: createdWorkLog._id,
+      const updatedAtt = await tx.attendance.upsert({
+        where: {
+          employeeId_dateKey: {
+            employeeId: targetEmployeeId,
+            dateKey: request.dateKey,
           },
         },
-        { new: true, ...(session ? { session } : {}) }
-      ).lean();
+        update: {
+          employeeName: employee.name,
+          employeeCode: employee.employeeId || null,
+          department: employee.department || null,
+          date: canonicalDate,
+          status: "PRESENT",
+          source: "CORRECTION_APPROVAL",
+          workLogId: createdWorkLog.id,
+          correctionRequestId: request.id,
+          approvedById: reviewer.id,
+          approvedByName: reviewer.name,
+          markedAt: now,
+          notes: remarks
+            ? `Corrected to PRESENT via approval: ${remarks}`
+            : "Corrected to PRESENT via approved worklog correction request",
+        },
+        create: {
+          employeeId: targetEmployeeId,
+          employeeName: employee.name,
+          employeeCode: employee.employeeId || null,
+          department: employee.department || null,
+          date: canonicalDate,
+          dateKey: request.dateKey,
+          status: "PRESENT",
+          source: "CORRECTION_APPROVAL",
+          workLogId: createdWorkLog.id,
+          correctionRequestId: request.id,
+          approvedById: reviewer.id,
+          approvedByName: reviewer.name,
+          markedAt: now,
+          notes: remarks
+            ? `Corrected to PRESENT via approval: ${remarks}`
+            : "Corrected to PRESENT via approved worklog correction request",
+        },
+      });
 
-      if (!updatedReq) {
-        throw new Error("INVALID_STATE: Correction request could not be locked for approval.");
-      }
+      await tx.attendanceAuditLog.create({
+        data: {
+          attendanceId: updatedAtt.id,
+          employeeId: targetEmployeeId,
+          employeeName: employee.name,
+          date: canonicalDate,
+          dateKey: request.dateKey,
+          actorId: reviewer.id,
+          actorName: reviewer.name,
+          actorRole: reviewer.role,
+          action: "CORRECTION_APPROVED",
+          source: "CORRECTION_APPROVAL",
+          previousStatus,
+          newStatus: "PRESENT",
+          reason: remarks || `Correction request approved (${request.reason})`,
+          correctionRequestId: request.id,
+          workLogId: createdWorkLog.id,
+          occurredAt: now,
+        },
+      });
 
-      return updatedReq;
+      return tx.workLogCorrectionRequest.update({
+        where: { id: requestId },
+        data: { createdWorkLogId: createdWorkLog.id },
+        include: correctionInclude,
+      });
     });
 
     await notificationService.create({
@@ -592,30 +680,73 @@ export const correctionRequestService = {
       dedupeKey: `corr-approved:${requestId}`,
     });
 
-    return approvedResult;
+    return serializeCorrectionRequest(approvedResult);
   },
 
   /**
    * Allows the owner employee to cancel a still-PENDING correction request.
    */
   async cancelRequest(requestId: string, requesterId: string) {
-    await connectDB();
+    if (!isValidUuid(requestId)) {
+      throw new Error("NOT_FOUND: Correction request not found.");
+    }
 
-    const existing = await WorkLogCorrectionRequest.findById(requestId).lean();
+    const existing = await prisma.workLogCorrectionRequest.findUnique({
+      where: { id: requestId },
+      select: { id: true, employeeId: true, status: true },
+    });
+
     if (!existing) {
       throw new Error("NOT_FOUND: Correction request not found.");
     }
-    if (String(existing.employee) !== requesterId) {
-      throw new Error("FORBIDDEN: You can only cancel your own correction requests.");
+    if (existing.employeeId !== requesterId) {
+      throw new Error(
+        "FORBIDDEN: You can only cancel your own correction requests."
+      );
     }
     if (existing.status !== "PENDING") {
       throw new Error("INVALID_STATE: Only pending requests can be cancelled.");
     }
 
-    return WorkLogCorrectionRequest.findByIdAndUpdate(
-      requestId,
-      { $set: { status: "CANCELLED" } },
-      { new: true }
-    ).lean();
+    const cancelled = await prisma.$transaction(async (tx) => {
+      const result = await tx.workLogCorrectionRequest.updateMany({
+        where: {
+          id: requestId,
+          employeeId: requesterId,
+          status: "PENDING",
+        },
+        data: { status: "CANCELLED" },
+      });
+
+      if (result.count !== 1) {
+        const current = await tx.workLogCorrectionRequest.findUnique({
+          where: { id: requestId },
+          select: { id: true, employeeId: true },
+        });
+
+        if (!current) {
+          throw new Error("NOT_FOUND: Correction request not found.");
+        }
+        if (current.employeeId !== requesterId) {
+          throw new Error(
+            "FORBIDDEN: You can only cancel your own correction requests."
+          );
+        }
+        throw new Error("INVALID_STATE: Only pending requests can be cancelled.");
+      }
+
+      const updated = await tx.workLogCorrectionRequest.findUnique({
+        where: { id: requestId },
+        include: correctionInclude,
+      });
+
+      if (!updated) {
+        throw new Error("NOT_FOUND: Correction request not found.");
+      }
+
+      return updated;
+    });
+
+    return serializeCorrectionRequest(cancelled);
   },
 };

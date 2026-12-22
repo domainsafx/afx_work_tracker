@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth";
 import { Sidebar } from "@/components/common/Sidebar";
 import { Navbar } from "@/components/common/Navbar";
+import { MobileBottomNav } from "@/components/common/MobileBottomNav";
 import { IncomingCallListener } from "@/components/calls/IncomingCallListener";
 
 export default async function DashboardLayout({
@@ -32,9 +33,12 @@ export default async function DashboardLayout({
           role={role}
         />
 
-        <main className="flex-1 bg-background p-3 sm:p-4 md:p-6 min-w-0 w-full overflow-x-hidden">
+        <main className="flex-1 bg-background p-3 sm:p-4 md:p-6 pb-24 md:pb-6 min-w-0 w-full overflow-x-hidden">
           <div className="mx-auto w-full max-w-7xl min-w-0">{children}</div>
         </main>
+
+        {/* Mobile Bottom Navigation (only rendered on mobile: < 768px) */}
+        <MobileBottomNav role={role} />
       </div>
     </div>
   );

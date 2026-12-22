@@ -228,6 +228,24 @@ enum LoginStatus {
   SUCCESS
 }
 
+enum PasswordResetDeliveryState {
+  PENDING
+  DELIVERED
+}
+
+enum PasswordResetOutboxKind {
+  REQUEST
+  OTP_DELIVERY
+}
+
+enum PasswordResetOutboxStatus {
+  PENDING
+  PROCESSING
+  DELIVERED
+  CANCELLED
+  DEAD
+}
+
 // ==========================================
 // MODELS
 // ==========================================
@@ -259,46 +277,46 @@ model User {
   updatedAt          DateTime           @updatedAt
 
   // Relationships
-  appSettingsAsLeaveApprover  AppSettings[]             @relation("LeaveApproverUser")
-  createdClients              Client[]                  @relation("ClientCreatedBy")
-  createdDeliveryEvents       DeliveryEvent[]           @relation("DeliveryEventCreatedBy")
-  createdEquipment            Equipment[]               @relation("EquipmentCreatedBy")
-  createdHolidays             Holiday[]                 @relation("HolidayCreatedBy")
-  assignedTasks               Task[]                    @relation("TaskAssignedTo")
-  createdTasks                Task[]                    @relation("TaskCreatedBy")
-  lastUpdatedTasks            Task[]                    @relation("TaskLastUpdatedBy")
-  taskTimelineEntries         TaskTimelineEntry[]       @relation("TimelineAuthor")
-  delayReviewedTasks          TaskDelaySubmission[]     @relation("DelayReviewedBy")
-  pendingUpdatesSubmitted     TaskPendingUpdate[]       @relation("PendingUpdateSubmittedBy")
-  pendingUpdatesReviewed      TaskPendingUpdate[]       @relation("PendingUpdateReviewedBy")
-  taskUpdates                 TaskUpdate[]              @relation("TaskUpdateUpdatedBy")
-  requestedTransfers          TransferRequest[]         @relation("TransferRequestedBy")
-  transferredToTransfers      TransferRequest[]         @relation("TransferToUser")
-  approvedTransfers           TransferRequest[]         @relation("TransferApprovedBy")
-  previousAssigneeTransfers   TransferRequest[]         @relation("TransferPreviousAssignee")
-  workLogs                    WorkLog[]                 @relation("WorkLogEmployee")
-  requestedLeaves             LeaveRequest[]            @relation("LeaveRequestedBy")
-  reviewedLeaves              LeaveRequest[]            @relation("LeaveReviewedBy")
-  withdrawnLeaves             LeaveRequest[]            @relation("LeaveWithdrawnBy")
-  shootLogs                   ShootLog[]                @relation("ShootLogTakenBy")
-  notifications               Notification[]            @relation("NotificationRecipient")
-  createdConversations        Conversation[]            @relation("ConversationCreatedBy")
-  conversationParticipations  ConversationParticipant[]
-  sentMessages                Message[]                 @relation("MessageSender")
-  messageReadReceipts         MessageReadReceipt[]
-  initiatedCalls              Call[]                    @relation("CallInitiator")
-  callParticipations          CallParticipant[]
-  sentSignals                 CallSignal[]              @relation("SignalFrom")
-  receivedSignals             CallSignal[]              @relation("SignalTo")
-  organizedMeetings           Meeting[]                  @relation("MeetingOrganizer")
-  meetingParticipations       MeetingParticipant[]
-  loginActivities             LoginActivity[]            @relation("UserLoginActivity")
-  attendances                 Attendance[]               @relation("AttendanceEmployee")
-  approvedAttendances         Attendance[]               @relation("AttendanceApprovedBy")
-  attendanceAuditLogs         AttendanceAuditLog[]       @relation("AttendanceAuditEmployee")
-  actedAttendanceAudits       AttendanceAuditLog[]       @relation("AttendanceAuditActor")
-  workLogCorrectionRequests   WorkLogCorrectionRequest[] @relation("CorrectionEmployee")
-  reviewedCorrections         WorkLogCorrectionRequest[] @relation("CorrectionReviewedBy")
+  appSettingsAsLeaveApprover AppSettings[]              @relation("LeaveApproverUser")
+  createdClients             Client[]                   @relation("ClientCreatedBy")
+  createdDeliveryEvents      DeliveryEvent[]            @relation("DeliveryEventCreatedBy")
+  createdEquipment           Equipment[]                @relation("EquipmentCreatedBy")
+  createdHolidays            Holiday[]                  @relation("HolidayCreatedBy")
+  assignedTasks              Task[]                     @relation("TaskAssignedTo")
+  createdTasks               Task[]                     @relation("TaskCreatedBy")
+  lastUpdatedTasks           Task[]                     @relation("TaskLastUpdatedBy")
+  taskTimelineEntries        TaskTimelineEntry[]        @relation("TimelineAuthor")
+  delayReviewedTasks         TaskDelaySubmission[]      @relation("DelayReviewedBy")
+  pendingUpdatesSubmitted    TaskPendingUpdate[]        @relation("PendingUpdateSubmittedBy")
+  pendingUpdatesReviewed     TaskPendingUpdate[]        @relation("PendingUpdateReviewedBy")
+  taskUpdates                TaskUpdate[]               @relation("TaskUpdateUpdatedBy")
+  requestedTransfers         TransferRequest[]          @relation("TransferRequestedBy")
+  transferredToTransfers     TransferRequest[]          @relation("TransferToUser")
+  approvedTransfers          TransferRequest[]          @relation("TransferApprovedBy")
+  previousAssigneeTransfers  TransferRequest[]          @relation("TransferPreviousAssignee")
+  workLogs                   WorkLog[]                  @relation("WorkLogEmployee")
+  requestedLeaves            LeaveRequest[]             @relation("LeaveRequestedBy")
+  reviewedLeaves             LeaveRequest[]             @relation("LeaveReviewedBy")
+  withdrawnLeaves            LeaveRequest[]             @relation("LeaveWithdrawnBy")
+  shootLogs                  ShootLog[]                 @relation("ShootLogTakenBy")
+  notifications              Notification[]             @relation("NotificationRecipient")
+  createdConversations       Conversation[]             @relation("ConversationCreatedBy")
+  conversationParticipations ConversationParticipant[]
+  sentMessages               Message[]                  @relation("MessageSender")
+  messageReadReceipts        MessageReadReceipt[]
+  initiatedCalls             Call[]                     @relation("CallInitiator")
+  callParticipations         CallParticipant[]
+  sentSignals                CallSignal[]               @relation("SignalFrom")
+  receivedSignals            CallSignal[]               @relation("SignalTo")
+  organizedMeetings          Meeting[]                  @relation("MeetingOrganizer")
+  meetingParticipations      MeetingParticipant[]
+  loginActivities            LoginActivity[]            @relation("UserLoginActivity")
+  attendances                Attendance[]               @relation("AttendanceEmployee")
+  approvedAttendances        Attendance[]               @relation("AttendanceApprovedBy")
+  attendanceAuditLogs        AttendanceAuditLog[]       @relation("AttendanceAuditEmployee")
+  actedAttendanceAudits      AttendanceAuditLog[]       @relation("AttendanceAuditActor")
+  workLogCorrectionRequests  WorkLogCorrectionRequest[] @relation("CorrectionEmployee")
+  reviewedCorrections        WorkLogCorrectionRequest[] @relation("CorrectionReviewedBy")
 
   @@index([role])
   @@index([department])
@@ -362,37 +380,83 @@ model SystemLock {
 
 /// Time-limited password reset OTP credentials
 model PasswordResetOTP {
-  id             String   @id @default(uuid()) @db.Uuid
-  email          String
+  id             String                     @id @default(uuid()) @db.Uuid
+  email          String                     @unique
   otpHash        String
-  attempts       Int      @default(0)
-  verified       Boolean  @default(false)
+  deliveryState  PasswordResetDeliveryState @default(PENDING)
+  issuanceId     String?                    @unique @db.Uuid
+  attempts       Int                        @default(0)
+  verified       Boolean                    @default(false)
   resetTokenHash String?
   expiresAt      DateTime
-  createdAt      DateTime @default(now())
+  createdAt      DateTime                   @default(now())
 
-  @@index([email])
   @@index([expiresAt])
   @@map("password_reset_otps")
 }
 
+/// Durable, encrypted email delivery jobs for password reset.
+model PasswordResetEmailOutbox {
+  id                   String                    @id @default(uuid()) @db.Uuid
+  email                String
+  kind                 PasswordResetOutboxKind
+  status               PasswordResetOutboxStatus @default(PENDING)
+  requestSequence      BigInt
+  issuanceId           String?                   @unique @db.Uuid
+  encryptedOtp         String?
+  encryptionIv         String?
+  encryptionAuthTag    String?
+  encryptionKeyVersion String?
+  attempts             Int                       @default(0)
+  availableAt          DateTime                  @default(now())
+  expiresAt            DateTime
+  leaseToken           String?                   @db.Uuid
+  leaseUntil           DateTime?
+  sentAt               DateTime?
+  lastErrorCode        String?
+  createdAt            DateTime                  @default(now())
+  updatedAt            DateTime                  @updatedAt
+
+  @@unique([email, requestSequence])
+  @@index([status, availableAt, createdAt])
+  @@index([status, leaseUntil])
+  @@index([status, expiresAt])
+  @@map("password_reset_email_outbox")
+}
+
+/// Serializes HTTP password-reset requests per normalized email.
+model PasswordResetRequestCursor {
+  email        String @id
+  lastSequence BigInt @default(0)
+
+  @@map("password_reset_request_cursors")
+}
+
+/// Database heartbeat for the separately supervised password-reset worker.
+model WorkerHeartbeat {
+  workerName String   @id
+  lastSeenAt DateTime @default(now())
+
+  @@map("worker_heartbeats")
+}
+
 /// Client CRM profiles and document references
 model Client {
-  id               String          @id @default(uuid()) @db.Uuid
-  name             String          @unique
+  id               String   @id @default(uuid()) @db.Uuid
+  name             String   @unique
   description      String?
-  isActive         Boolean         @default(true)
+  isActive         Boolean  @default(true)
   deckLink         String?
   deliverablesLink String?
   contentLink      String?
   mouLink          String?
-  createdById      String          @db.Uuid
-  createdBy        User            @relation("ClientCreatedBy", fields: [createdById], references: [id])
+  createdById      String   @db.Uuid
+  createdBy        User     @relation("ClientCreatedBy", fields: [createdById], references: [id])
   createdByName    String
-  createdAt        DateTime        @default(now())
-  updatedAt        DateTime        @updatedAt
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
 
-  deliveryEvents   DeliveryEvent[]
+  deliveryEvents DeliveryEvent[]
 
   @@map("clients")
 }
@@ -439,22 +503,22 @@ model Equipment {
 
 /// Shoot equipment reservation log
 model ShootLog {
-  id            String         @id @default(uuid()) @db.Uuid
-  shootTitle    String
-  shootDate     DateTime
-  location      String?
-  takenById     String         @db.Uuid
-  takenBy       User           @relation("ShootLogTakenBy", fields: [takenById], references: [id])
-  takenByName   String
-  takenByRole   UserRole
-  status        ShootLogStatus @default(OUT)
-  checkedOutAt  DateTime       @default(now())
-  returnedAt    DateTime?
-  returnNote    String?
-  createdAt     DateTime       @default(now())
-  updatedAt     DateTime       @updatedAt
+  id           String         @id @default(uuid()) @db.Uuid
+  shootTitle   String
+  shootDate    DateTime
+  location     String?
+  takenById    String         @db.Uuid
+  takenBy      User           @relation("ShootLogTakenBy", fields: [takenById], references: [id])
+  takenByName  String
+  takenByRole  UserRole
+  status       ShootLogStatus @default(OUT)
+  checkedOutAt DateTime       @default(now())
+  returnedAt   DateTime?
+  returnNote   String?
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
 
-  items         ShootLogItem[]
+  items ShootLogItem[]
 
   @@index([takenById])
   @@index([status])
@@ -463,18 +527,18 @@ model ShootLog {
 
 /// Normalized shoot equipment item checkout
 model ShootLogItem {
-  id              String           @id @default(uuid()) @db.Uuid
-  shootLogId      String           @db.Uuid
-  shootLog        ShootLog         @relation(fields: [shootLogId], references: [id], onDelete: Cascade)
-  equipmentId     String           @db.Uuid
-  equipment       Equipment        @relation(fields: [equipmentId], references: [id], onDelete: Restrict)
+  id              String            @id @default(uuid()) @db.Uuid
+  shootLogId      String            @db.Uuid
+  shootLog        ShootLog          @relation(fields: [shootLogId], references: [id], onDelete: Cascade)
+  equipmentId     String            @db.Uuid
+  equipment       Equipment         @relation(fields: [equipmentId], references: [id], onDelete: Restrict)
   equipmentName   String
   category        EquipmentCategory @default(OTHER)
-  quantity        Int              @default(1)
+  quantity        Int               @default(1)
   takeNote        String?
   returnCondition ReturnCondition?
   returnNote      String?
-  createdAt       DateTime         @default(now())
+  createdAt       DateTime          @default(now())
 
   @@index([shootLogId])
   @@index([equipmentId])
@@ -483,39 +547,39 @@ model ShootLogItem {
 
 /// Core production task management
 model Task {
-  id                      String                @id @default(uuid()) @db.Uuid
+  id                      String       @id @default(uuid()) @db.Uuid
   title                   String
   description             String
-  priority                TaskPriority          @default(MEDIUM)
+  priority                TaskPriority @default(MEDIUM)
   department              String
-  assignedToId            String                @db.Uuid
-  assignedTo              User                  @relation("TaskAssignedTo", fields: [assignedToId], references: [id])
-  createdById             String                @db.Uuid
-  createdBy               User                  @relation("TaskCreatedBy", fields: [createdById], references: [id])
+  assignedToId            String       @db.Uuid
+  assignedTo              User         @relation("TaskAssignedTo", fields: [assignedToId], references: [id])
+  createdById             String       @db.Uuid
+  createdBy               User         @relation("TaskCreatedBy", fields: [createdById], references: [id])
   startDate               DateTime
   deadline                DateTime
   estimatedHours          Float?
-  status                  TaskStatus            @default(PENDING)
-  stage                   TaskStage             @default(CHECKLIST)
-  completionPercent       Float                 @default(0)
+  status                  TaskStatus   @default(PENDING)
+  stage                   TaskStage    @default(CHECKLIST)
+  completionPercent       Float        @default(0)
   remarks                 String?
   currentIssue            String?
   stageLink               String?
-  stageLinks              String[]              @default([])
+  stageLinks              String[]     @default([])
   stageNote               String?
-  timeSpentMinutes        Int                   @default(0)
+  timeSpentMinutes        Int          @default(0)
   estimatedCompletionDate DateTime?
-  lastUpdatedById         String?               @db.Uuid
-  lastUpdatedBy           User?                 @relation("TaskLastUpdatedBy", fields: [lastUpdatedById], references: [id])
+  lastUpdatedById         String?      @db.Uuid
+  lastUpdatedBy           User?        @relation("TaskLastUpdatedBy", fields: [lastUpdatedById], references: [id])
   lastUpdatedAt           DateTime?
-  createdAt               DateTime              @default(now())
-  updatedAt               DateTime              @updatedAt
+  createdAt               DateTime     @default(now())
+  updatedAt               DateTime     @updatedAt
 
   // Normalized child relations
-  delaySubmission         TaskDelaySubmission?
-  pendingUpdate           TaskPendingUpdate?
-  timeline                TaskTimelineEntry[]
-  updates                 TaskUpdate[]
+  delaySubmission             TaskDelaySubmission?
+  pendingUpdate               TaskPendingUpdate?
+  timeline                    TaskTimelineEntry[]
+  updates                     TaskUpdate[]
   transferRequests            TransferRequest[]
   workLogTasks                WorkLogTask[]
   workLogActivities           WorkLogActivity[]
@@ -658,11 +722,11 @@ model WorkLog {
   createdAt              DateTime                  @default(now())
   updatedAt              DateTime                  @updatedAt
 
-  tasks                  WorkLogTask[]
-  activities             WorkLogActivity[]
-  attendances            Attendance[]
-  attendanceAuditLogs    AttendanceAuditLog[]
-  sourceCorrection       WorkLogCorrectionRequest? @relation("CorrectionCreatedWorkLog")
+  tasks               WorkLogTask[]
+  activities          WorkLogActivity[]
+  attendances         Attendance[]
+  attendanceAuditLogs AttendanceAuditLog[]
+  sourceCorrection    WorkLogCorrectionRequest? @relation("CorrectionCreatedWorkLog")
 
   @@unique([employeeId, date])
   @@unique([employeeId, dateKey])
@@ -725,10 +789,10 @@ model LeaveRequest {
   withdrawnBy      User?       @relation("LeaveWithdrawnBy", fields: [withdrawnById], references: [id])
   withdrawnAt      DateTime?
   withdrawalReason String?
-  createdAt        DateTime     @default(now())
-  updatedAt        DateTime     @updatedAt
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
 
-  attendances      Attendance[]
+  attendances Attendance[]
 
   @@index([requestedById])
   @@index([status])
@@ -740,21 +804,21 @@ model LeaveRequest {
 
 /// Chat conversation channels (Direct and Group)
 model Conversation {
-  id              String                    @id @default(uuid()) @db.Uuid
-  type            ConversationType          @default(DIRECT)
-  isGlobal        Boolean                   @default(false)
+  id              String           @id @default(uuid()) @db.Uuid
+  type            ConversationType @default(DIRECT)
+  isGlobal        Boolean          @default(false)
   name            String?
-  createdById     String?                   @db.Uuid
-  createdBy       User?                     @relation("ConversationCreatedBy", fields: [createdById], references: [id])
-  lastMessageText String                    @default("")
+  createdById     String?          @db.Uuid
+  createdBy       User?            @relation("ConversationCreatedBy", fields: [createdById], references: [id])
+  lastMessageText String           @default("")
   lastMessageAt   DateTime?
-  lastMessageById String?                   @db.Uuid
-  createdAt       DateTime                  @default(now())
-  updatedAt       DateTime                  @updatedAt
+  lastMessageById String?          @db.Uuid
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
 
-  participants    ConversationParticipant[]
-  messages        Message[]
-  calls           Call[]
+  participants ConversationParticipant[]
+  messages     Message[]
+  calls        Call[]
 
   @@index([updatedAt])
   @@map("conversations")
@@ -776,15 +840,15 @@ model ConversationParticipant {
 
 /// Chat messages
 model Message {
-  id             String               @id @default(uuid()) @db.Uuid
-  conversationId String               @db.Uuid
-  conversation   Conversation         @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-  senderId       String               @db.Uuid
-  sender         User                 @relation("MessageSender", fields: [senderId], references: [id])
+  id             String       @id @default(uuid()) @db.Uuid
+  conversationId String       @db.Uuid
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  senderId       String       @db.Uuid
+  sender         User         @relation("MessageSender", fields: [senderId], references: [id])
   content        String
-  createdAt      DateTime             @default(now())
+  createdAt      DateTime     @default(now())
 
-  readReceipts   MessageReadReceipt[]
+  readReceipts MessageReadReceipt[]
 
   @@index([conversationId, createdAt])
   @@map("messages")
@@ -806,23 +870,23 @@ model MessageReadReceipt {
 
 /// WebRTC call sessions
 model Call {
-  id             String            @id @default(uuid()) @db.Uuid
+  id             String        @id @default(uuid()) @db.Uuid
   type           CallType
-  callType       CallMediaType     @default(VIDEO)
-  conversationId String?           @db.Uuid
-  conversation   Conversation?     @relation(fields: [conversationId], references: [id])
-  meetingId      String?           @db.Uuid
-  meeting        Meeting?          @relation(fields: [meetingId], references: [id])
-  initiatorId    String            @db.Uuid
-  initiator      User              @relation("CallInitiator", fields: [initiatorId], references: [id])
-  status         CallStatus        @default(RINGING)
+  callType       CallMediaType @default(VIDEO)
+  conversationId String?       @db.Uuid
+  conversation   Conversation? @relation(fields: [conversationId], references: [id])
+  meetingId      String?       @db.Uuid
+  meeting        Meeting?      @relation(fields: [meetingId], references: [id])
+  initiatorId    String        @db.Uuid
+  initiator      User          @relation("CallInitiator", fields: [initiatorId], references: [id])
+  status         CallStatus    @default(RINGING)
   startedAt      DateTime?
   endedAt        DateTime?
-  createdAt      DateTime          @default(now())
-  updatedAt      DateTime          @updatedAt
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
 
-  participants   CallParticipant[]
-  signals        CallSignal[]
+  participants CallParticipant[]
+  signals      CallSignal[]
 
   @@index([status])
   @@index([meetingId])
@@ -866,22 +930,22 @@ model CallSignal {
 
 /// Video conferences and meetings
 model Meeting {
-  id              String               @id @default(uuid()) @db.Uuid
+  id              String        @id @default(uuid()) @db.Uuid
   title           String
   description     String?
-  organizerId     String               @db.Uuid
-  organizer       User                 @relation("MeetingOrganizer", fields: [organizerId], references: [id])
+  organizerId     String        @db.Uuid
+  organizer       User          @relation("MeetingOrganizer", fields: [organizerId], references: [id])
   scheduledAt     DateTime
-  durationMinutes Int                  @default(30)
-  meetingType     MeetingType          @default(IN_APP)
-  callType        CallMediaType        @default(VIDEO)
+  durationMinutes Int           @default(30)
+  meetingType     MeetingType   @default(IN_APP)
+  callType        CallMediaType @default(VIDEO)
   externalLink    String?
-  status          MeetingStatus        @default(SCHEDULED)
-  createdAt       DateTime             @default(now())
-  updatedAt       DateTime             @updatedAt
+  status          MeetingStatus @default(SCHEDULED)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
 
-  calls           Call[]
-  participants    MeetingParticipant[]
+  calls        Call[]
+  participants MeetingParticipant[]
 
   @@index([organizerId, scheduledAt])
   @@index([status])
@@ -890,10 +954,10 @@ model Meeting {
 
 /// Join table for Meeting participants
 model MeetingParticipant {
-  meetingId String   @db.Uuid
-  meeting   Meeting  @relation(fields: [meetingId], references: [id], onDelete: Cascade)
-  userId    String   @db.Uuid
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  meetingId String  @db.Uuid
+  meeting   Meeting @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+  userId    String  @db.Uuid
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@id([meetingId, userId])
   @@index([meetingId])
@@ -973,7 +1037,7 @@ model Attendance {
   createdAt           DateTime                  @default(now())
   updatedAt           DateTime                  @updatedAt
 
-  auditLogs           AttendanceAuditLog[]
+  auditLogs AttendanceAuditLog[]
 
   @@unique([employeeId, dateKey])
   @@index([employeeId])
@@ -1024,15 +1088,15 @@ model AttendanceAuditLog {
 
 /// Missed daily worklog correction request & admin approval workflow
 model WorkLogCorrectionRequest {
-  id                        String                      @id @default(uuid()) @db.Uuid
-  employeeId                String                      @db.Uuid
-  employee                  User                        @relation("CorrectionEmployee", fields: [employeeId], references: [id], onDelete: Cascade)
+  id                        String                  @id @default(uuid()) @db.Uuid
+  employeeId                String                  @db.Uuid
+  employee                  User                    @relation("CorrectionEmployee", fields: [employeeId], references: [id], onDelete: Cascade)
   employeeName              String
   employeeCode              String?
   employeeRole              UserRole
   department                String?
   date                      DateTime
-  dateKey                   String                      @db.VarChar(10)
+  dateKey                   String                  @db.VarChar(10)
   reason                    String
   workPerformed             String
   taskReferenceText         String?
@@ -1041,24 +1105,24 @@ model WorkLogCorrectionRequest {
   attachmentFilename        String?
   attachmentContentType     String?
   attachmentSize            Int?
-  attendanceStatusAtRequest String                      @default("LEAVE")
-  status                    CorrectionRequestStatus     @default(PENDING)
-  submittedAt               DateTime                    @default(now())
-  reviewedById              String?                     @db.Uuid
-  reviewedBy                User?                       @relation("CorrectionReviewedBy", fields: [reviewedById], references: [id], onDelete: SetNull)
+  attendanceStatusAtRequest String                  @default("LEAVE")
+  status                    CorrectionRequestStatus @default(PENDING)
+  submittedAt               DateTime                @default(now())
+  reviewedById              String?                 @db.Uuid
+  reviewedBy                User?                   @relation("CorrectionReviewedBy", fields: [reviewedById], references: [id], onDelete: SetNull)
   reviewedByName            String?
   reviewedAt                DateTime?
   reviewRemarks             String?
-  createdWorkLogId          String?                     @unique @db.Uuid
-  createdWorkLog            WorkLog?                    @relation("CorrectionCreatedWorkLog", fields: [createdWorkLogId], references: [id], onDelete: SetNull)
-  createdAt                 DateTime                    @default(now())
-  updatedAt                 DateTime                    @updatedAt
+  createdWorkLogId          String?                 @unique @db.Uuid
+  createdWorkLog            WorkLog?                @relation("CorrectionCreatedWorkLog", fields: [createdWorkLogId], references: [id], onDelete: SetNull)
+  createdAt                 DateTime                @default(now())
+  updatedAt                 DateTime                @updatedAt
 
-  tasks                     WorkLogCorrectionTask[]
-  activities                WorkLogCorrectionActivity[]
-  workLogOrigin             WorkLog?                    @relation("WorkLogFromCorrection")
-  attendances               Attendance[]
-  attendanceAuditLogs       AttendanceAuditLog[]
+  tasks               WorkLogCorrectionTask[]
+  activities          WorkLogCorrectionActivity[]
+  workLogOrigin       WorkLog?                    @relation("WorkLogFromCorrection")
+  attendances         Attendance[]
+  attendanceAuditLogs AttendanceAuditLog[]
 
   @@index([employeeId])
   @@index([department])

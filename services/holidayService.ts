@@ -1,15 +1,19 @@
-import { connectDB } from "@/lib/db";
-import Holiday from "@/models/Holiday";
+import { prisma } from "@/lib/prisma";
+import { isValidUuid, withMongoId } from "@/lib/prisma-helpers";
+
+function serializeHoliday(row: any) {
+  return {
+    ...withMongoId(row),
+    createdBy: row.createdById,
+  };
+}
 
 export const holidayService = {
   /**
-   * All holidays, optionally scoped to a year (and month) for calendar
-   * rendering. With no filters, returns every holiday sorted chronologically
-   * — this powers the sidebar's Holiday Calendar page.
+   * All holidays, optionally scoped to a year (and month) for calendar rendering.
    */
   async list(options: { year?: number; month?: number } = {}) {
-    await connectDB();
-    const filter: Record<string, unknown> = {};
+    const where: Record<string, unknown> = {};
 
     if (options.year) {
       const month = options.month ? options.month - 1 : 0;
@@ -19,10 +23,14 @@ export const holidayService = {
       const end = options.month
         ? new Date(Date.UTC(options.year, month + 1, 1))
         : new Date(Date.UTC(options.year + 1, 0, 1));
-      filter.date = { $gte: start, $lt: end };
+      where.date = { gte: start, lt: end };
     }
 
-    return Holiday.find(filter).sort({ date: 1 }).lean();
+    const rows = await prisma.holiday.findMany({
+      where,
+      orderBy: { date: "asc" },
+    });
+    return rows.map(serializeHoliday);
   },
 
   async create(input: {
@@ -33,21 +41,27 @@ export const holidayService = {
     createdBy: string;
     createdByName: string;
   }) {
-    await connectDB();
     const [y, m, d] = input.date.split("-").map(Number);
-    const holiday = await Holiday.create({
-      title: input.title,
-      date: new Date(Date.UTC(y, m - 1, d)),
-      description: input.description,
-      type: input.type ?? "PUBLIC",
-      createdBy: input.createdBy,
-      createdByName: input.createdByName,
+    const holiday = await prisma.holiday.create({
+      data: {
+        title: input.title.trim(),
+        date: new Date(Date.UTC(y, m - 1, d)),
+        description: input.description?.trim() || null,
+        type: input.type ?? "PUBLIC",
+        createdById: input.createdBy,
+        createdByName: input.createdByName,
+      },
     });
-    return holiday.toObject();
+    return serializeHoliday(holiday);
   },
 
   async delete(id: string) {
-    await connectDB();
-    return Holiday.findByIdAndDelete(id).lean();
+    if (!isValidUuid(id)) return null;
+    try {
+      const deleted = await prisma.holiday.delete({ where: { id } });
+      return serializeHoliday(deleted);
+    } catch {
+      return null;
+    }
   },
 };

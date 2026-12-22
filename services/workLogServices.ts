@@ -1,12 +1,12 @@
-import { connectDB } from "@/lib/db";
-import { WorkLog, type IWorkLogActivity } from "@/models/WorkLog";
-import Attendance from "@/models/Attendance";
-import AttendanceAuditLog from "@/models/AttendanceAuditLog";
-import LeaveRequest from "@/models/LeaveRequest";
-import Holiday from "@/models/Holiday";
-import WorkLogCorrectionRequest from "@/models/WorkLogCorrectionRequest";
-import User from "@/models/User";
+import { Prisma } from "@/generated/prisma/client";
+import { prisma } from "@/lib/prisma";
+import {
+  isUniqueConstraintError,
+  isValidUuid,
+  serializeWorkLog,
+} from "@/lib/prisma-helpers";
 import type { UserRole } from "@/types";
+import type { WorkLogStatus } from "@/generated/prisma/enums";
 import { getWorkLogVisibleRoles } from "@/utils/permissions";
 import {
   getISTDateKey,
@@ -43,6 +43,14 @@ export interface RequestingUser {
   role: UserRole;
 }
 
+interface NormalizedActivity {
+  title: string;
+  description: string;
+  task?: string;
+  status: WorkLogStatus;
+  durationMinutes?: number;
+}
+
 function normalizeActivities(
   rawActivities?: Array<{
     title: string;
@@ -51,15 +59,15 @@ function normalizeActivities(
     status?: "WORKING" | "COMPLETED" | "DELAYED" | "ON_HOLD";
     durationMinutes?: number;
   }>
-): IWorkLogActivity[] {
+): NormalizedActivity[] {
   if (!Array.isArray(rawActivities)) return [];
   return rawActivities
     .filter((a) => a && typeof a.title === "string" && a.title.trim().length > 0)
     .map((a) => ({
       title: a.title.trim(),
       description: a.description?.trim() ?? "",
-      task: a.task && a.task.trim() ? a.task.trim() : undefined,
-      status: a.status ?? "COMPLETED",
+      task: a.task && a.task.trim() && isValidUuid(a.task.trim()) ? a.task.trim() : undefined,
+      status: (a.status ?? "COMPLETED") as WorkLogStatus,
       durationMinutes:
         typeof a.durationMinutes === "number" && !Number.isNaN(a.durationMinutes)
           ? a.durationMinutes
@@ -67,7 +75,10 @@ function normalizeActivities(
     }));
 }
 
-function buildEffectiveSummary(summary?: string, activities: IWorkLogActivity[] = []): string {
+function buildEffectiveSummary(
+  summary?: string,
+  activities: NormalizedActivity[] = []
+): string {
   const trimmed = summary?.trim();
   if (trimmed) return trimmed;
   return activities
@@ -75,42 +86,52 @@ function buildEffectiveSummary(summary?: string, activities: IWorkLogActivity[] 
     .join("\n");
 }
 
-function collectTaskIds(explicitTasks?: string[], activities: IWorkLogActivity[] = []): string[] {
+function collectTaskIds(
+  explicitTasks?: string[],
+  activities: NormalizedActivity[] = []
+): string[] {
   const set = new Set<string>();
   if (Array.isArray(explicitTasks)) {
     for (const id of explicitTasks) {
-      if (id && id.trim()) set.add(id.trim());
+      if (id && id.trim() && isValidUuid(id.trim())) set.add(id.trim());
     }
   }
   for (const act of activities) {
-    if (act.task && String(act.task).trim()) {
-      set.add(String(act.task).trim());
+    if (act.task && isValidUuid(act.task)) {
+      set.add(act.task);
     }
   }
   return Array.from(set);
 }
 
+const workLogInclude = {
+  employee: {
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      employeeId: true,
+      department: true,
+      role: true,
+    },
+  },
+  tasks: { select: { taskId: true } },
+  activities: { orderBy: { sortOrder: "asc" as const } },
+};
+
 export const workLogService = {
   async getVisibleEmployeeIds(requester: RequestingUser): Promise<string[]> {
-    await connectDB();
-
     const visibleRoles = getWorkLogVisibleRoles(requester.role);
-
     if (visibleRoles.length === 0) {
       return [requester.id];
     }
 
-    const others = await User.find({
-      role: { $in: visibleRoles },
-    })
-      .select("_id")
-      .lean();
+    const others = await prisma.user.findMany({
+      where: { role: { in: visibleRoles } },
+      select: { id: true },
+    });
 
-    const ids = new Set<string>([
-      requester.id,
-      ...others.map((u: any) => String(u._id)),
-    ]);
-
+    const ids = new Set<string>([requester.id, ...others.map((u) => u.id)]);
     return Array.from(ids);
   },
 
@@ -121,28 +142,25 @@ export const workLogService = {
     if (requester.id === targetEmployeeId) {
       return true;
     }
+    if (!isValidUuid(targetEmployeeId)) return false;
 
-    await connectDB();
-
-    const target = await User.findById(targetEmployeeId)
-      .select("role")
-      .lean();
+    const target = await prisma.user.findUnique({
+      where: { id: targetEmployeeId },
+      select: { role: true },
+    });
 
     if (!target) {
       return false;
     }
 
     const visibleRoles = getWorkLogVisibleRoles(requester.role);
-
-    return visibleRoles.includes((target as any).role);
+    return visibleRoles.includes(target.role as UserRole);
   },
 
   async list(
     options: WorkLogQueryOptions = {},
     requester: RequestingUser
   ) {
-    await connectDB();
-
     const {
       employee,
       date,
@@ -153,71 +171,53 @@ export const workLogService = {
     } = options;
 
     const visibleIds = await this.getVisibleEmployeeIds(requester);
-
-    const filter: Record<string, unknown> = {};
+    const where: any = {};
 
     if (employee) {
       if (!visibleIds.includes(employee)) {
-        return {
-          items: [],
-          total: 0,
-          page,
-          limit,
-        };
+        return { items: [], total: 0, page, limit };
       }
-
-      filter.employee = employee;
+      where.employeeId = employee;
     } else {
-      filter.employee = {
-        $in: visibleIds,
-      };
+      where.employeeId = { in: visibleIds };
     }
 
     if (date) {
       const bounds = getCanonicalDateBounds(date);
-      filter.date = {
-        $gte: bounds.start,
-        $lt: bounds.endExclusive,
-      };
+      where.date = { gte: bounds.start, lt: bounds.endExclusive };
     } else if (startDate || endDate) {
       const range: Record<string, Date> = {};
-
-      if (startDate) {
-        range.$gte = getCanonicalDateBounds(startDate).start;
-      }
-
-      if (endDate) {
-        range.$lt = getCanonicalDateBounds(endDate).endExclusive;
-      }
-
-      filter.date = range;
+      if (startDate) range.gte = getCanonicalDateBounds(startDate).start;
+      if (endDate) range.lt = getCanonicalDateBounds(endDate).endExclusive;
+      where.date = range;
     }
 
-    const skip = (page - 1) * limit;
+    const safePage = Math.max(1, page);
+    const safeLimit = Math.max(1, limit);
+    const skip = (safePage - 1) * safeLimit;
 
     const [items, total] = await Promise.all([
-      WorkLog.find(filter)
-        .populate("employee", "name email employeeId department role")
-        .sort({ date: -1, lastUpdatedAt: -1 })
-        .skip(skip)
-        .limit(limit)
-        .lean(),
-
-      WorkLog.countDocuments(filter),
+      prisma.workLog.findMany({
+        where,
+        include: workLogInclude,
+        orderBy: [{ date: "desc" }, { lastUpdatedAt: "desc" }],
+        skip,
+        take: safeLimit,
+      }),
+      prisma.workLog.count({ where }),
     ]);
 
     return {
-      items,
+      items: items.map((item) => serializeWorkLog(item)!),
       total,
-      page,
-      limit,
+      page: safePage,
+      limit: safeLimit,
     };
   },
 
   /**
    * Automatically fetches the single latest worklog per employee within the
    * requester's authorized RBAC scope, sorted by latest worklog activity.
-   * Rejects EMPLOYEE role access to prevent viewing other employees' logs.
    */
   async getRecentByEmployee(
     options: RecentWorkLogOptions = {},
@@ -226,8 +226,6 @@ export const workLogService = {
     if (requester.role !== "SUPER_ADMIN" && requester.role !== "ADMIN") {
       throw new Error("FORBIDDEN");
     }
-
-    await connectDB();
 
     const {
       search,
@@ -242,26 +240,37 @@ export const workLogService = {
     const allowedRoles: UserRole[] =
       requester.role === "SUPER_ADMIN" ? ["ADMIN", "EMPLOYEE"] : ["EMPLOYEE"];
 
-    const userFilter: Record<string, any> = {
-      role: { $in: allowedRoles },
+    const userWhere: any = {
+      role: { in: allowedRoles },
     };
 
     if (department && department !== "ALL") {
-      userFilter.department = department;
+      userWhere.department = department;
     }
 
     if (search && search.trim()) {
       const s = search.trim();
-      userFilter.$or = [
-        { name: { $regex: s, $options: "i" } },
-        { employeeId: { $regex: s, $options: "i" } },
-        { email: { $regex: s, $options: "i" } },
+      userWhere.OR = [
+        { name: { contains: s, mode: "insensitive" } },
+        { employeeId: { contains: s, mode: "insensitive" } },
+        { email: { contains: s, mode: "insensitive" } },
       ];
     }
 
-    const users = await User.find(userFilter)
-      .select("name email employeeId department designation role isActive availabilityStatus")
-      .lean();
+    const users = await prisma.user.findMany({
+      where: userWhere,
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        employeeId: true,
+        department: true,
+        designation: true,
+        role: true,
+        isActive: true,
+        availabilityStatus: true,
+      },
+    });
 
     if (users.length === 0) {
       return {
@@ -270,62 +279,96 @@ export const workLogService = {
       };
     }
 
-    const userIds = users.map((u: any) => u._id);
+    const userIds = users.map((u) => u.id);
+    const validUserUuids = userIds.filter(isValidUuid);
 
-    const logMatch: Record<string, any> = {
-      employee: { $in: userIds },
-    };
+    // Fetch latest log ID per employee via PostgreSQL DISTINCT ON (or findMany fallback if raw returns empty/mocked)
+    const conditions: Prisma.Sql[] = [];
+    if (validUserUuids.length > 0) {
+      conditions.push(
+        Prisma.sql`"employeeId" IN (${Prisma.join(
+          validUserUuids.map((id) => Prisma.sql`${id}::uuid`)
+        )})`
+      );
+    }
 
     if (date) {
       const bounds = getCanonicalDateBounds(date);
-      logMatch.$or = [
-        { dateKey: bounds.dateKey },
-        { date: { $gte: bounds.start, $lt: bounds.endExclusive } },
-      ];
+      conditions.push(
+        Prisma.sql`("dateKey" = ${bounds.dateKey} OR ("date" >= ${bounds.start} AND "date" < ${bounds.endExclusive}))`
+      );
     } else if (startDate || endDate) {
-      const range: Record<string, Date> = {};
-      if (startDate) range.$gte = getCanonicalDateBounds(startDate).start;
-      if (endDate) range.$lt = getCanonicalDateBounds(endDate).endExclusive;
-      logMatch.date = range;
+      if (startDate) {
+        const sBound = getCanonicalDateBounds(startDate).start;
+        conditions.push(Prisma.sql`"date" >= ${sBound}`);
+      }
+      if (endDate) {
+        const eBound = getCanonicalDateBounds(endDate).endExclusive;
+        conditions.push(Prisma.sql`"date" < ${eBound}`);
+      }
     }
 
-    const latestLogs = await WorkLog.aggregate([
-      { $match: logMatch },
-      { $sort: { date: -1, lastUpdatedAt: -1, submittedAt: -1, updatedAt: -1 } },
-      {
-        $group: {
-          _id: "$employee",
-          latestLog: { $first: "$$ROOT" },
-        },
-      },
-    ]);
+    const whereClause =
+      conditions.length > 0
+        ? Prisma.sql`WHERE ${Prisma.join(conditions, " AND ")}`
+        : Prisma.empty;
+
+    const latestIdRows =
+      validUserUuids.length > 0
+        ? await prisma.$queryRaw<Array<{ id: string }>>`
+            SELECT DISTINCT ON ("employeeId") "id"
+            FROM "work_logs"
+            ${whereClause}
+            ORDER BY "employeeId", "date" DESC, "lastUpdatedAt" DESC, "submittedAt" DESC, "updatedAt" DESC
+          `
+        : [];
+
+    const latestIds = latestIdRows.map((r) => r.id);
+    const hydratedLogs =
+      latestIds.length > 0
+        ? await prisma.workLog.findMany({
+            where: { id: { in: latestIds } },
+            include: {
+              tasks: { select: { taskId: true } },
+              activities: { orderBy: { sortOrder: "asc" } },
+            },
+          })
+        : [];
 
     const logByUserId = new Map<string, any>();
-    for (const entry of latestLogs) {
-      logByUserId.set(String(entry._id), entry.latestLog);
+    for (const log of hydratedLogs) {
+      logByUserId.set(log.employeeId, log);
     }
 
     const todayKey = getISTTodayDateKey();
-    const todayAttendances = await Attendance.find({
-      employee: { $in: userIds },
-      dateKey: todayKey,
-    }).lean();
+    const todayAttendances = await prisma.attendance.findMany({
+      where: {
+        employeeId: { in: userIds },
+        dateKey: todayKey,
+      },
+    });
 
     const attendanceByUserId = new Map<string, any>();
     for (const att of todayAttendances) {
-      attendanceByUserId.set(String(att.employee), att);
+      attendanceByUserId.set(att.employeeId, att);
     }
 
-    const combined = users.map((u: any) => {
-      const log = logByUserId.get(String(u._id)) ?? null;
-      const att = attendanceByUserId.get(String(u._id)) ?? null;
-      const activityTimestamp = log
-        ? new Date(log.lastUpdatedAt || log.submittedAt || log.updatedAt || log.date).getTime()
+    const combined = users.map((u) => {
+      const log = logByUserId.get(u.id) ?? null;
+      const att = attendanceByUserId.get(u.id) ?? null;
+      const serialized = log ? serializeWorkLog(log) : null;
+      const activityTimestamp = serialized
+        ? new Date(
+            serialized.lastUpdatedAt ||
+              serialized.submittedAt ||
+              serialized.updatedAt ||
+              serialized.date
+          ).getTime()
         : 0;
 
       return {
         employee: {
-          _id: String(u._id),
+          _id: u.id,
           name: u.name,
           email: u.email,
           employeeId: u.employeeId || null,
@@ -335,19 +378,22 @@ export const workLogService = {
           isActive: u.isActive,
           availabilityStatus: u.availabilityStatus,
         },
-        latestWorkLog: log
+        latestWorkLog: serialized
           ? {
-              _id: String(log._id),
-              date: log.date,
-              dateKey: log.dateKey || getISTDateKey(log.date),
-              summary: log.summary,
-              activities: log.activities || [],
-              tasks: log.tasks || [],
-              blockers: log.blockers || "",
-              notes: log.notes || "",
-              source: log.source || "MANUAL",
-              submittedAt: log.submittedAt,
-              lastUpdatedAt: log.lastUpdatedAt || log.updatedAt || log.submittedAt,
+              _id: serialized._id,
+              date: serialized.date,
+              dateKey: serialized.dateKey || getISTDateKey(serialized.date),
+              summary: serialized.summary,
+              activities: serialized.activities || [],
+              tasks: serialized.tasks || [],
+              blockers: serialized.blockers || "",
+              notes: serialized.notes || "",
+              source: serialized.source || "MANUAL",
+              submittedAt: serialized.submittedAt,
+              lastUpdatedAt:
+                serialized.lastUpdatedAt ||
+                serialized.updatedAt ||
+                serialized.submittedAt,
             }
           : null,
         todayAttendance: att
@@ -361,13 +407,10 @@ export const workLogService = {
       };
     });
 
-    // If a specific date filter is provided, optionally filter or still show those matching;
-    // when a date is picked, surface employees who have logs on that date first (or filter if requested)
     const filtered = date
       ? combined.filter((row) => row.latestWorkLog !== null)
       : combined;
 
-    // Sort employees by their latest worklog activity descending (most recently active first)
     filtered.sort((a, b) => {
       if (b._sortTime !== a._sortTime) {
         return b._sortTime - a._sortTime;
@@ -394,111 +437,123 @@ export const workLogService = {
   },
 
   async findById(id: string) {
-    await connectDB();
-
-    return WorkLog.findById(id)
-      .populate("employee", "name email employeeId department role")
-      .lean();
+    if (!isValidUuid(id)) return null;
+    const row = await prisma.workLog.findUnique({
+      where: { id },
+      include: workLogInclude,
+    });
+    return serializeWorkLog(row);
   },
 
   async findToday(employeeId: string, now: Date = new Date()) {
-    await connectDB();
-
+    if (!isValidUuid(employeeId)) return null;
     const todayKey = getISTTodayDateKey(now);
     const bounds = getCanonicalDateBounds(todayKey);
 
-    return WorkLog.findOne({
-      employee: employeeId,
-      $or: [
-        { dateKey: todayKey },
-        { date: { $gte: bounds.start, $lt: bounds.endExclusive } },
-      ],
-    })
-      .populate("employee", "name email employeeId department role")
-      .lean();
+    const row = await prisma.workLog.findFirst({
+      where: {
+        employeeId,
+        OR: [
+          { dateKey: todayKey },
+          { date: { gte: bounds.start, lt: bounds.endExclusive } },
+        ],
+      },
+      include: workLogInclude,
+    });
+
+    return serializeWorkLog(row);
   },
 
   async findByDate(employeeId: string, date: string) {
-    await connectDB();
-
+    if (!isValidUuid(employeeId)) return null;
     const bounds = getCanonicalDateBounds(date);
 
-    return WorkLog.findOne({
-      employee: employeeId,
-      $or: [
-        { dateKey: bounds.dateKey },
-        { date: { $gte: bounds.start, $lt: bounds.endExclusive } },
-      ],
-    })
-      .populate("employee", "name email employeeId department role")
-      .lean();
+    const row = await prisma.workLog.findFirst({
+      where: {
+        employeeId,
+        OR: [
+          { dateKey: bounds.dateKey },
+          { date: { gte: bounds.start, lt: bounds.endExclusive } },
+        ],
+      },
+      include: workLogInclude,
+    });
+
+    return serializeWorkLog(row);
   },
 
   /**
-   * Returns the complete monthly calendar in Asia/Kolkata (IST),
-   * merging work logs, approved leaves, holidays, attendance decisions, and
-   * worklog correction request statuses.
+   * Returns the complete monthly calendar in Asia/Kolkata (IST).
    */
   async monthly(employeeId: string, year: number, month: number) {
-    await connectDB();
+    if (!isValidUuid(employeeId)) {
+      return { employeeId, year, month, days: [] };
+    }
 
     const monthStart = new Date(Date.UTC(year, month - 1, 1));
     const monthEnd = new Date(Date.UTC(year, month, 1));
 
-    const [logs, approvedLeaves, holidays, attendances, corrections] = await Promise.all([
-      WorkLog.find({
-        employee: employeeId,
-        date: { $gte: monthStart, $lt: monthEnd },
-      })
-        .populate("employee", "name email employeeId department role")
-        .lean(),
-      LeaveRequest.find({
-        requestedBy: employeeId,
-        status: "APPROVED",
-        leaveFrom: { $lt: monthEnd },
-        leaveTo: { $gte: monthStart },
-      })
-        .sort({ reviewedAt: 1, createdAt: 1 })
-        .lean(),
-      Holiday.find({
-        date: { $gte: monthStart, $lt: monthEnd },
-      }).lean(),
-      Attendance.find({
-        employee: employeeId,
-        date: { $gte: monthStart, $lt: monthEnd },
-      }).lean(),
-      WorkLogCorrectionRequest.find({
-        employee: employeeId,
-        date: { $gte: monthStart, $lt: monthEnd },
-      })
-        .sort({ submittedAt: -1 })
-        .lean(),
-    ]);
+    const [logs, approvedLeaves, holidays, attendances, corrections] =
+      await Promise.all([
+        prisma.workLog.findMany({
+          where: {
+            employeeId,
+            date: { gte: monthStart, lt: monthEnd },
+          },
+          include: workLogInclude,
+        }),
+        prisma.leaveRequest.findMany({
+          where: {
+            requestedById: employeeId,
+            status: "APPROVED",
+            leaveFrom: { lt: monthEnd },
+            leaveTo: { gte: monthStart },
+          },
+          orderBy: [{ reviewedAt: "asc" }, { createdAt: "asc" }],
+        }),
+        prisma.holiday.findMany({
+          where: { date: { gte: monthStart, lt: monthEnd } },
+        }),
+        prisma.attendance.findMany({
+          where: {
+            employeeId,
+            date: { gte: monthStart, lt: monthEnd },
+          },
+        }),
+        prisma.workLogCorrectionRequest.findMany({
+          where: {
+            employeeId,
+            date: { gte: monthStart, lt: monthEnd },
+          },
+          orderBy: { submittedAt: "desc" },
+        }),
+      ]);
 
     const byDate = new Map<string, any>();
     for (const log of logs) {
-      const key = (log as any).dateKey || getISTDateKey(new Date((log as any).date));
-      byDate.set(key, log);
+      const serialized = serializeWorkLog(log)!;
+      const key = serialized.dateKey || getISTDateKey(new Date(serialized.date));
+      byDate.set(key, serialized);
     }
 
     const holidayByDate = new Map<string, any>();
     for (const hol of holidays) {
-      const key = new Date((hol as any).date).toISOString().slice(0, 10);
+      const key = new Date(hol.date).toISOString().slice(0, 10);
       holidayByDate.set(key, {
-        _id: String((hol as any)._id),
-        title: (hol as any).title,
-        type: (hol as any).type,
+        _id: hol.id,
+        title: hol.title,
+        type: hol.type,
       });
     }
 
     const attendanceByDate = new Map<string, any>();
     for (const att of attendances) {
       attendanceByDate.set(att.dateKey, {
-        _id: String(att._id),
+        _id: att.id,
         status: att.status,
         source: att.source,
         markedAt: att.markedAt,
-        correctionRequest: att.correctionRequest ? String(att.correctionRequest) : null,
+        correctionRequest: att.correctionRequestId ?? null,
       });
     }
 
@@ -506,7 +561,7 @@ export const workLogService = {
     for (const corr of corrections) {
       if (!correctionByDate.has(corr.dateKey)) {
         correctionByDate.set(corr.dateKey, {
-          _id: String(corr._id),
+          _id: corr.id,
           status: corr.status,
           reason: corr.reason,
           reviewRemarks: corr.reviewRemarks,
@@ -528,20 +583,17 @@ export const workLogService = {
           : new Date(monthEnd.getTime() - 24 * 60 * 60 * 1000);
 
       const cursor = new Date(currentStart);
-
       while (cursor <= currentEnd) {
         const key = cursor.toISOString().slice(0, 10);
-
         if (!leaveByDate.has(key)) {
           leaveByDate.set(key, {
-            _id: String(leave._id),
+            _id: leave.id,
             leaveFrom: leave.leaveFrom,
             leaveTo: leave.leaveTo,
             reason: leave.reason,
             status: "APPROVED",
           });
         }
-
         cursor.setUTCDate(cursor.getUTCDate() + 1);
       }
     }
@@ -550,9 +602,10 @@ export const workLogService = {
     const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
 
     const days = Array.from({ length: daysInMonth }, (_, i) => {
-      const key = `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(
-        i + 1
-      ).padStart(2, "0")}`;
+      const key = `${String(year).padStart(4, "0")}-${String(month).padStart(
+        2,
+        "0"
+      )}-${String(i + 1).padStart(2, "0")}`;
 
       const isSunday = isSundayDateKey(key);
       const isToday = key === todayKey;
@@ -563,8 +616,6 @@ export const workLogService = {
       const attendance = attendanceByDate.get(key) ?? null;
       const correction = correctionByDate.get(key) ?? null;
 
-      // Only today's worklog is editable in the normal flow (if not on leave).
-      // Past missing days use the Correction Request workflow instead.
       const isEditable = isToday && !leave;
       const canRequestCorrection =
         !isFuture &&
@@ -590,22 +641,11 @@ export const workLogService = {
       };
     });
 
-    return {
-      employeeId,
-      year,
-      month,
-      days,
-    };
+    return { employeeId, year, month, days };
   },
 
   /**
-   * Normal daily worklog submission.
-   * Strict Rules:
-   * 1. Business date is calculated in Asia/Kolkata (IST).
-   * 2. Employees CANNOT submit a worklog for a different date through normal submission.
-   * 3. Duplicate worklogs for the same employee and date are strictly rejected.
-   * 4. Multiple activities/tasks can be recorded inside the daily worklog.
-   * 5. Marks employee attendance as PRESENT (source: WORKLOG_SUBMISSION).
+   * Normal daily worklog submission in Asia/Kolkata (IST) inside a PostgreSQL transaction.
    */
   async createDailyWorkLog(
     input: {
@@ -625,8 +665,6 @@ export const workLogService = {
     },
     now: Date = new Date()
   ) {
-    await connectDB();
-
     const todayKey = getISTTodayDateKey(now);
 
     if (input.date && getISTDateKey(input.date) !== todayKey) {
@@ -638,34 +676,47 @@ export const workLogService = {
     const canonicalDate = parseDateKeyToCanonicalDate(todayKey);
     const bounds = getCanonicalDateBounds(todayKey);
 
-    const user = await User.findById(input.employee)
-      .select("name employeeId department isActive")
-      .lean();
+    const user = isValidUuid(input.employee)
+      ? await prisma.user.findUnique({
+          where: { id: input.employee },
+          select: {
+            id: true,
+            name: true,
+            employeeId: true,
+            department: true,
+            isActive: true,
+          },
+        })
+      : null;
 
     if (!user || !user.isActive) {
       throw new Error("Active employee profile not found.");
     }
 
-    // Do not allow worklog submission on an approved leave day
-    const approvedLeave = await LeaveRequest.findOne({
-      requestedBy: input.employee,
-      status: "APPROVED",
-      leaveFrom: { $lt: bounds.endExclusive },
-      leaveTo: { $gte: bounds.start },
-    }).lean();
+    const approvedLeave = await prisma.leaveRequest.findFirst({
+      where: {
+        requestedById: input.employee,
+        status: "APPROVED",
+        leaveFrom: { lt: bounds.endExclusive },
+        leaveTo: { gte: bounds.start },
+      },
+      select: { id: true },
+    });
 
     if (approvedLeave) {
       throw new Error("Cannot create a work log on an approved leave date.");
     }
 
-    // Prevent duplicate daily worklog
-    const existing = await WorkLog.findOne({
-      employee: input.employee,
-      $or: [
-        { dateKey: todayKey },
-        { date: { $gte: bounds.start, $lt: bounds.endExclusive } },
-      ],
-    }).lean();
+    const existing = await prisma.workLog.findFirst({
+      where: {
+        employeeId: input.employee,
+        OR: [
+          { dateKey: todayKey },
+          { date: { gte: bounds.start, lt: bounds.endExclusive } },
+        ],
+      },
+      select: { id: true },
+    });
 
     if (existing) {
       throw new Error(
@@ -680,82 +731,120 @@ export const workLogService = {
     }
     const tasks = collectTaskIds(input.tasks, activities);
 
-    let created;
     try {
-      created = await WorkLog.create({
-        employee: input.employee,
-        date: canonicalDate,
-        dateKey: todayKey,
-        tasks,
-        activities,
-        summary,
-        blockers: input.blockers?.trim() ?? "",
-        notes: input.notes?.trim() ?? "",
-        source: "MANUAL",
-        submittedAt: now,
-        lastUpdatedAt: now,
+      const created = await prisma.$transaction(async (tx) => {
+        const wl = await tx.workLog.create({
+          data: {
+            employeeId: input.employee,
+            date: canonicalDate,
+            dateKey: todayKey,
+            summary,
+            blockers: input.blockers?.trim() ?? "",
+            notes: input.notes?.trim() ?? "",
+            source: "MANUAL",
+            submittedAt: now,
+            lastUpdatedAt: now,
+            ...(tasks.length > 0
+              ? {
+                  tasks: {
+                    createMany: {
+                      data: tasks.map((taskId) => ({ taskId })),
+                      skipDuplicates: true,
+                    },
+                  },
+                }
+              : {}),
+            ...(activities.length > 0
+              ? {
+                  activities: {
+                    create: activities.map((act, idx) => ({
+                      title: act.title,
+                      description: act.description,
+                      taskId: act.task ?? null,
+                      status: act.status,
+                      durationMinutes: act.durationMinutes ?? null,
+                      sortOrder: idx,
+                    })),
+                  },
+                }
+              : {}),
+          },
+          include: workLogInclude,
+        });
+
+        const prevAttendance = await tx.attendance.findUnique({
+          where: {
+            employeeId_dateKey: { employeeId: input.employee, dateKey: todayKey },
+          },
+          select: { status: true },
+        });
+
+        const attendanceDoc = await tx.attendance.upsert({
+          where: {
+            employeeId_dateKey: { employeeId: input.employee, dateKey: todayKey },
+          },
+          update: {
+            employeeName: user.name,
+            employeeCode: user.employeeId || null,
+            department: user.department || null,
+            date: canonicalDate,
+            status: "PRESENT",
+            source: "WORKLOG_SUBMISSION",
+            workLogId: wl.id,
+            markedAt: now,
+            notes: "Daily worklog submitted",
+          },
+          create: {
+            employeeId: input.employee,
+            employeeName: user.name,
+            employeeCode: user.employeeId || null,
+            department: user.department || null,
+            date: canonicalDate,
+            dateKey: todayKey,
+            status: "PRESENT",
+            source: "WORKLOG_SUBMISSION",
+            workLogId: wl.id,
+            markedAt: now,
+            notes: "Daily worklog submitted",
+          },
+        });
+
+        await tx.attendanceAuditLog.create({
+          data: {
+            attendanceId: attendanceDoc.id,
+            employeeId: input.employee,
+            employeeName: user.name,
+            date: canonicalDate,
+            dateKey: todayKey,
+            actorId: input.employee,
+            actorName: user.name,
+            actorRole: "EMPLOYEE",
+            action: "WORKLOG_PRESENT",
+            source: "WORKLOG_SUBMISSION",
+            previousStatus: prevAttendance?.status ?? "NONE",
+            newStatus: "PRESENT",
+            reason: "Employee submitted daily worklog",
+            workLogId: wl.id,
+            occurredAt: now,
+          },
+        });
+
+        return wl;
       });
-    } catch (err: any) {
-      if (err?.code === 11000) {
+
+      return serializeWorkLog(created);
+    } catch (err) {
+      if (isUniqueConstraintError(err)) {
         throw new Error(
           `Duplicate worklog: a work log has already been submitted for ${todayKey} (IST).`
         );
       }
       throw err;
     }
-
-    // Mark attendance PRESENT for today (IST)
-    const prevAttendance = await Attendance.findOne({
-      employee: input.employee,
-      dateKey: todayKey,
-    }).lean();
-
-    const attendanceDoc = await Attendance.findOneAndUpdate(
-      { employee: input.employee, dateKey: todayKey },
-      {
-        $set: {
-          employee: input.employee,
-          employeeName: user.name,
-          employeeCode: user.employeeId || undefined,
-          department: user.department || undefined,
-          date: canonicalDate,
-          dateKey: todayKey,
-          status: "PRESENT",
-          source: "WORKLOG_SUBMISSION",
-          workLog: created._id,
-          markedAt: now,
-          notes: "Daily worklog submitted",
-        },
-      },
-      { upsert: true, new: true }
-    ).lean();
-
-    await AttendanceAuditLog.create({
-      attendance: attendanceDoc?._id ?? null,
-      employee: input.employee,
-      employeeName: user.name,
-      date: canonicalDate,
-      dateKey: todayKey,
-      actor: input.employee,
-      actorName: user.name,
-      actorRole: "EMPLOYEE",
-      action: "WORKLOG_PRESENT",
-      source: "WORKLOG_SUBMISSION",
-      previousStatus: prevAttendance?.status ?? "NONE",
-      newStatus: "PRESENT",
-      reason: "Employee submitted daily worklog",
-      workLog: created._id,
-      occurredAt: now,
-    });
-
-    return WorkLog.findById(created._id)
-      .populate("employee", "name email employeeId department role")
-      .lean();
   },
 
   /**
-   * Updates today's IST worklog (e.g., adding more tasks/activities during the working day).
-   * Past dates cannot be altered through normal updates.
+   * Updates today's IST worklog; historical dates are blocked.
    */
   async update(
     id: string,
@@ -774,9 +863,17 @@ export const workLogService = {
     },
     now: Date = new Date()
   ) {
-    await connectDB();
+    if (!isValidUuid(id)) {
+      throw new Error("Work log not found");
+    }
 
-    const existing = await WorkLog.findById(id);
+    const existing = await prisma.workLog.findUnique({
+      where: { id },
+      include: {
+        tasks: { select: { taskId: true } },
+        activities: { orderBy: { sortOrder: "asc" } },
+      },
+    });
     if (!existing) {
       throw new Error("Work log not found");
     }
@@ -791,84 +888,132 @@ export const workLogService = {
     }
 
     const bounds = getCanonicalDateBounds(existingKey);
-    const leave = await LeaveRequest.findOne({
-      requestedBy: existing.employee,
-      status: "APPROVED",
-      leaveFrom: { $lt: bounds.endExclusive },
-      leaveTo: { $gte: bounds.start },
-    }).lean();
+    const leave = await prisma.leaveRequest.findFirst({
+      where: {
+        requestedById: existing.employeeId,
+        status: "APPROVED",
+        leaveFrom: { lt: bounds.endExclusive },
+        leaveTo: { gte: bounds.start },
+      },
+      select: { id: true },
+    });
 
     if (leave) {
       throw new Error("Cannot update a work log on an approved leave date.");
     }
 
-    const activities =
+    const activities: NormalizedActivity[] =
       input.activities !== undefined
         ? normalizeActivities(input.activities)
-        : existing.activities ?? [];
+        : existing.activities.map((a) => ({
+            title: a.title,
+            description: a.description,
+            task: a.taskId ?? undefined,
+            status: a.status,
+            durationMinutes: a.durationMinutes ?? undefined,
+          }));
+
     const summary = buildEffectiveSummary(input.summary, activities);
     if (!summary) {
       throw new Error("Please provide a work summary or at least one activity.");
     }
+
     const tasks =
       input.tasks !== undefined || input.activities !== undefined
         ? collectTaskIds(input.tasks, activities)
-        : existing.tasks;
+        : existing.tasks.map((t) => t.taskId);
 
-    const updated = await WorkLog.findByIdAndUpdate(
-      id,
-      {
-        $set: {
+    const updated = await prisma.$transaction(async (tx) => {
+      if (input.tasks !== undefined || input.activities !== undefined) {
+        await tx.workLogTask.deleteMany({ where: { workLogId: id } });
+        if (tasks.length > 0) {
+          await tx.workLogTask.createMany({
+            data: tasks.map((taskId) => ({ workLogId: id, taskId })),
+            skipDuplicates: true,
+          });
+        }
+      }
+
+      if (input.activities !== undefined) {
+        await tx.workLogActivity.deleteMany({ where: { workLogId: id } });
+        if (activities.length > 0) {
+          await tx.workLogActivity.createMany({
+            data: activities.map((act, idx) => ({
+              workLogId: id,
+              title: act.title,
+              description: act.description,
+              taskId: act.task ?? null,
+              status: act.status,
+              durationMinutes: act.durationMinutes ?? null,
+              sortOrder: idx,
+            })),
+          });
+        }
+      }
+
+      return tx.workLog.update({
+        where: { id },
+        data: {
           dateKey: existingKey,
           summary,
-          activities,
-          tasks,
           blockers: input.blockers?.trim() ?? "",
           notes: input.notes?.trim() ?? "",
           lastUpdatedAt: now,
           submittedAt: existing.submittedAt || now,
         },
-      },
-      { new: true, runValidators: true }
-    ).populate("employee", "name email employeeId department role");
+        include: workLogInclude,
+      });
+    });
 
-    if (!updated) {
-      throw new Error("Work log not found");
-    }
-
-    return updated.toObject();
+    return serializeWorkLog(updated)!;
   },
 
   async delete(id: string) {
-    await connectDB();
-    return WorkLog.findByIdAndDelete(id).lean();
+    if (!isValidUuid(id)) return null;
+    try {
+      const deleted = await prisma.workLog.delete({ where: { id } });
+      return serializeWorkLog(deleted);
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === "P2025"
+      ) {
+        return null;
+      }
+      throw error;
+    }
   },
 
   async employeeHistory(employeeId: string) {
-    await connectDB();
-
-    return WorkLog.find({ employee: employeeId })
-      .populate("employee", "name email employeeId department role")
-      .sort({ date: -1 })
-      .lean();
+    if (!isValidUuid(employeeId)) return [];
+    const rows = await prisma.workLog.findMany({
+      where: { employeeId },
+      include: workLogInclude,
+      orderBy: { date: "desc" },
+    });
+    return rows.map((r) => serializeWorkLog(r)!);
   },
 
-  async todaysSubmissions(requester: RequestingUser, now: Date = new Date()) {
-    await connectDB();
-
+  async todaysSubmissions(
+    requester: RequestingUser,
+    now: Date = new Date()
+  ) {
     const visibleIds = await this.getVisibleEmployeeIds(requester);
     const todayKey = getISTTodayDateKey(now);
     const bounds = getCanonicalDateBounds(todayKey);
 
-    return WorkLog.find({
-      employee: { $in: visibleIds },
-      $or: [
-        { dateKey: todayKey },
-        { date: { $gte: bounds.start, $lt: bounds.endExclusive } },
-      ],
-    })
-      .populate("employee", "name email employeeId department role")
-      .sort({ lastUpdatedAt: -1, createdAt: -1 })
-      .lean();
+    const rows = await prisma.workLog.findMany({
+      where: {
+        employeeId: { in: visibleIds },
+        OR: [
+          { dateKey: todayKey },
+          { date: { gte: bounds.start, lt: bounds.endExclusive } },
+        ],
+      },
+      include: workLogInclude,
+      orderBy: [{ lastUpdatedAt: "desc" }, { createdAt: "desc" }],
+    });
+
+    return rows.map((r) => serializeWorkLog(r)!);
   },
 };

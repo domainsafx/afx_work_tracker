@@ -74,8 +74,6 @@ export function ForgotPasswordForm() {
   });
 
   async function verifyOtp(values: VerifyOtpInput) {
-    console.log("verifyOtp called", values);
-
     setVerifyingOtp(true);
 
     try {
@@ -91,6 +89,11 @@ export function ForgotPasswordForm() {
       });
 
       const data = await res.json();
+
+      if (data.code === "OTP_NOT_VERIFIED") {
+        toast.info(data.error || "If you recently requested a code, it may still be arriving; otherwise check the code or request another.");
+        return;
+      }
 
       if (!res.ok) {
         toast.error(data.error || "Invalid code.");
@@ -187,13 +190,12 @@ export function ForgotPasswordForm() {
     return (
       <form onSubmit={otpForm.handleSubmit(
         verifyOtp,
-        (errors) => {
-          console.log(errors);
+        () => {
           alert("Validation Failed");
         }
       )} className="space-y-4">
         <p className="text-sm text-muted-foreground">
-          We sent a 6-digit code to <span className="font-medium text-foreground">{email}</span>. It expires in 10
+          If an account exists for <span className="font-medium text-foreground">{email}</span>, a 6-digit code will arrive shortly. It expires 10
           minutes.
         </p>
         <div className="space-y-2">

@@ -1,17 +1,20 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { withDistributedLock } from "@/lib/distributedLock";
-import { connectDB } from "@/lib/db";
-import SystemLock from "@/models/SystemLock";
 
 describe("Integration: Equipment Concurrency & Distributed Locking", () => {
-  beforeEach(async () => {
-    try {
-      await connectDB();
-      await SystemLock.deleteMany({
-        key: { $in: ["test_equipment_checkout_unit", "test_ttl_recovery"] },
-      });
-    } catch {
-      // ignore
+  let prevDbUrl: string | undefined;
+
+  beforeEach(() => {
+    prevDbUrl = process.env.DATABASE_URL;
+    // Avoid connecting to live remote DB during offline concurrency tests
+    delete process.env.DATABASE_URL;
+  });
+
+  afterEach(() => {
+    if (prevDbUrl !== undefined) {
+      process.env.DATABASE_URL = prevDbUrl;
+    } else {
+      delete process.env.DATABASE_URL;
     }
   });
 
@@ -23,7 +26,6 @@ describe("Integration: Equipment Concurrency & Distributed Locking", () => {
       return withDistributedLock(
         "test_equipment_checkout_unit",
         async () => {
-          // Simulate latency reading database aggregate
           await new Promise((r) => setTimeout(r, 15));
 
           if (availableInventory >= 1) {
@@ -39,7 +41,6 @@ describe("Integration: Equipment Concurrency & Distributed Locking", () => {
       );
     };
 
-    // 4 concurrent workers simultaneously attempting to reserve 1 item
     const results = await Promise.allSettled([
       simulateCheckout("Node-1"),
       simulateCheckout("Node-2"),
@@ -52,14 +53,13 @@ describe("Integration: Equipment Concurrency & Distributed Locking", () => {
 
     expect(successes.length).toBe(1);
     expect(rejections.length).toBe(3);
-    expect(availableInventory).toBe(0); // Zero negative inventory!
+    expect(availableInventory).toBe(0);
     expect(checkoutLog.filter((l) => l.startsWith("SUCCESS:")).length).toBe(1);
   }, 15_000);
 
   it("recovers safely if a lock expires", async () => {
-    let executionOrder: string[] = [];
+    const executionOrder: string[] = [];
 
-    // Holder 1 acquires lock with short TTL (200ms)
     await withDistributedLock(
       "test_ttl_recovery",
       async () => {
@@ -68,7 +68,6 @@ describe("Integration: Equipment Concurrency & Distributed Locking", () => {
       { ttlMs: 200 }
     );
 
-    // Holder 2 immediately acquires after release
     await withDistributedLock(
       "test_ttl_recovery",
       async () => {

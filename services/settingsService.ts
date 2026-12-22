@@ -1,22 +1,41 @@
-import { connectDB } from "@/lib/db";
-import AppSettings from "@/models/AppSettings";
+import { prisma } from "@/lib/prisma";
+import { withMongoId } from "@/lib/prisma-helpers";
+
+function serializeSettings(row: any) {
+  return {
+    ...withMongoId(row),
+    leaveApprover: row.leaveApproverId ?? undefined,
+  };
+}
 
 export const settingsService = {
   async get() {
-    await connectDB();
-    let settings: any = await AppSettings.findOne({ key: "global" }).lean();
+    let settings = await prisma.appSettings.findUnique({
+      where: { key: "global" },
+    });
     if (!settings) {
-      settings = await AppSettings.create({ key: "global" }).then((d) => d.toObject());
+      settings = await prisma.appSettings.upsert({
+        where: { key: "global" },
+        update: {},
+        create: { key: "global" },
+      });
     }
-    return settings;
+    return serializeSettings(settings);
   },
 
   async setLeaveApprover(adminId: string, adminName: string) {
-    await connectDB();
-    return AppSettings.findOneAndUpdate(
-      { key: "global" },
-      { leaveApprover: adminId, leaveApproverName: adminName },
-      { new: true, upsert: true }
-    ).lean();
+    const updated = await prisma.appSettings.upsert({
+      where: { key: "global" },
+      update: {
+        leaveApproverId: adminId,
+        leaveApproverName: adminName,
+      },
+      create: {
+        key: "global",
+        leaveApproverId: adminId,
+        leaveApproverName: adminName,
+      },
+    });
+    return serializeSettings(updated);
   },
 };

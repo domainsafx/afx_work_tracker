@@ -1,10 +1,19 @@
-import { connectDB } from "@/lib/db";
-import DeliveryEvent from "@/models/DeliveryEvent";
+import { prisma } from "@/lib/prisma";
+import { isValidUuid, withMongoId } from "@/lib/prisma-helpers";
+
+function serializeDeliveryEvent(row: any) {
+  return {
+    ...withMongoId(row),
+    client: row.clientId,
+    createdBy: row.createdById,
+  };
+}
 
 export const deliveryEventService = {
   async list(clientId: string, options: { year?: number; month?: number } = {}) {
-    await connectDB();
-    const filter: Record<string, unknown> = { client: clientId };
+    if (!isValidUuid(clientId)) return [];
+
+    const where: Record<string, unknown> = { clientId };
 
     if (options.year) {
       const month = options.month ? options.month - 1 : 0;
@@ -14,15 +23,20 @@ export const deliveryEventService = {
       const end = options.month
         ? new Date(Date.UTC(options.year, month + 1, 1))
         : new Date(Date.UTC(options.year + 1, 0, 1));
-      filter.date = { $gte: start, $lt: end };
+      where.date = { gte: start, lt: end };
     }
 
-    return DeliveryEvent.find(filter).sort({ date: 1 }).lean();
+    const rows = await prisma.deliveryEvent.findMany({
+      where,
+      orderBy: { date: "asc" },
+    });
+    return rows.map(serializeDeliveryEvent);
   },
 
   async findById(id: string) {
-    await connectDB();
-    return DeliveryEvent.findById(id).lean();
+    if (!isValidUuid(id)) return null;
+    const row = await prisma.deliveryEvent.findUnique({ where: { id } });
+    return row ? serializeDeliveryEvent(row) : null;
   },
 
   async create(input: {
@@ -33,31 +47,51 @@ export const deliveryEventService = {
     createdBy: string;
     createdByName: string;
   }) {
-    await connectDB();
     const [y, m, d] = input.date.split("-").map(Number);
-    const event = await DeliveryEvent.create({
-      client: input.client,
-      title: input.title,
-      date: new Date(Date.UTC(y, m - 1, d)),
-      description: input.description,
-      createdBy: input.createdBy,
-      createdByName: input.createdByName,
+    const event = await prisma.deliveryEvent.create({
+      data: {
+        clientId: input.client,
+        title: input.title.trim(),
+        date: new Date(Date.UTC(y, m - 1, d)),
+        description: input.description?.trim() || null,
+        createdById: input.createdBy,
+        createdByName: input.createdByName,
+      },
     });
-    return event.toObject();
+    return serializeDeliveryEvent(event);
   },
 
-  async update(id: string, input: Partial<{ title: string; date: string; description: string }>) {
-    await connectDB();
-    const update: Record<string, unknown> = { ...input };
+  async update(
+    id: string,
+    input: Partial<{ title: string; date: string; description: string }>
+  ) {
+    if (!isValidUuid(id)) return null;
+
+    const data: Record<string, unknown> = {};
+    if (input.title !== undefined) data.title = input.title.trim();
+    if (input.description !== undefined) {
+      data.description = input.description?.trim() || null;
+    }
     if (input.date) {
       const [y, m, d] = input.date.split("-").map(Number);
-      update.date = new Date(Date.UTC(y, m - 1, d));
+      data.date = new Date(Date.UTC(y, m - 1, d));
     }
-    return DeliveryEvent.findByIdAndUpdate(id, update, { new: true }).lean();
+
+    try {
+      const updated = await prisma.deliveryEvent.update({ where: { id }, data });
+      return serializeDeliveryEvent(updated);
+    } catch {
+      return null;
+    }
   },
 
   async delete(id: string) {
-    await connectDB();
-    return DeliveryEvent.findByIdAndDelete(id).lean();
+    if (!isValidUuid(id)) return null;
+    try {
+      const deleted = await prisma.deliveryEvent.delete({ where: { id } });
+      return serializeDeliveryEvent(deleted);
+    } catch {
+      return null;
+    }
   },
 };

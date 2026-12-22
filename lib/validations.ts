@@ -6,7 +6,7 @@ export const loginSchema = z.object({
 });
 
 export const forgotPasswordSchema = z.object({
-  email: z.string().email("Enter a valid company email"),
+  email: z.string().trim().email("Enter a valid company email"),
 });
 
 // Frontend form
@@ -16,8 +16,11 @@ export const verifyOtpSchema = z.object({
 
 // Backend API
 export const verifyOtpApiSchema = z.object({
-  email: z.string().email(),
-  otp: z.string().length(6, "Enter the 6-digit code"),
+  email: z.string().trim().email(),
+  otp: z
+    .string()
+    .trim()
+    .regex(/^\d{6}$/, "Enter the 6-digit code"),
 });
 
 // Frontend form
@@ -31,8 +34,8 @@ export type ResetPasswordFormInput = z.infer<
 
 // Backend API
 export const resetPasswordSchema = z.object({
-  email: z.string().email(),
-  resetToken: z.string().min(1, "Missing reset token"),
+  email: z.string().trim().email(),
+  resetToken: z.string().trim().min(1, "Missing reset token"),
   password: z.string().min(8, "Password must be at least 8 characters"),
 });
 

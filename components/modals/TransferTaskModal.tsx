@@ -20,8 +20,8 @@ export function TransferTaskModal({
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button size="sm" variant="ghost">
-          <ArrowRightLeft className="h-3.5 w-3.5" /> Transfer
+        <Button size="sm" variant="ghost" className="h-11 min-h-[44px] px-3 text-xs" aria-label="Request task transfer">
+          <ArrowRightLeft className="h-3.5 w-3.5 mr-1" /> Transfer
         </Button>
       </DialogTrigger>
       <DialogContent>
