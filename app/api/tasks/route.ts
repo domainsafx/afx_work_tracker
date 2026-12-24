@@ -5,7 +5,8 @@ import { notificationService } from "@/services/notificationService";
 import { userService } from "@/services/userService";
 import { createTaskSchema } from "@/lib/validations";
 import { can } from "@/utils/permissions";
-import { rateLimit, getClientKey } from "@/lib/rateLimit";
+import { checkRateLimit, getClientKey } from "@/lib/rateLimit";
+
 
 // GET /api/tasks - list tasks, scoped by role
 export async function GET(req: NextRequest) {
@@ -41,9 +42,27 @@ export async function POST(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  if (!rateLimit(`create-task:${getClientKey(req)}`, 30, 60_000)) {
-    return NextResponse.json({ error: "Too many requests, slow down." }, { status: 429 });
+
+  const rateLimitResult = await checkRateLimit(
+    `create-task:${getClientKey(req)}`,
+    30,
+    60_000
+  );
+
+  if (!rateLimitResult.allowed) {
+    if (rateLimitResult.reason === "STORE_UNAVAILABLE") {
+      return NextResponse.json(
+        { error: "Rate-limit service temporarily unavailable. Please try again." },
+        { status: 503 }
+      );
+    }
+
+    return NextResponse.json(
+      { error: "Too many requests, slow down." },
+      { status: 429 }
+    );
   }
+
 
   const role = (session.user as any).role;
   if (!can(role, "ASSIGN_TASK")) {

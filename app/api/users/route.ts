@@ -3,7 +3,8 @@ import { auth } from "@/lib/auth";
 import { userService } from "@/services/userService";
 import { createEmployeeSchema } from "@/lib/validations";
 import { can } from "@/utils/permissions";
-import { rateLimit, getClientKey } from "@/lib/rateLimit";
+import { checkRateLimit, getClientKey } from "@/lib/rateLimit";
+
 
 // GET /api/users - list users. Full directory is Admin/Super Admin only; Employees get a
 // minimal, active-only slice (name/role/department) so features like Transfer Task can
@@ -50,9 +51,27 @@ export async function POST(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  if (!rateLimit(`create-user:${getClientKey(req)}`, 10, 60_000)) {
-    return NextResponse.json({ error: "Too many requests, slow down." }, { status: 429 });
+
+  const rateLimitResult = await checkRateLimit(
+    `create-user:${getClientKey(req)}`,
+    10,
+    60_000
+  );
+
+  if (!rateLimitResult.allowed) {
+    if (rateLimitResult.reason === "STORE_UNAVAILABLE") {
+      return NextResponse.json(
+        { error: "Rate-limit service temporarily unavailable. Please try again." },
+        { status: 503 }
+      );
+    }
+
+    return NextResponse.json(
+      { error: "Too many requests, slow down." },
+      { status: 429 }
+    );
   }
+
 
   const role = (session.user as any).role;
   const body = await req.json();

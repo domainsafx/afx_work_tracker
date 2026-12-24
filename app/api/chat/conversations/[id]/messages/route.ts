@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { chatService } from "@/services/chatService";
-import { rateLimit, getClientKey } from "@/lib/rateLimit";
+import { checkRateLimit, getClientKey } from "@/lib/rateLimit";
 import { z } from "zod";
 
 // GET /api/chat/conversations/[id]/messages - only for conversations the
@@ -37,9 +37,27 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const session = await auth();
   if (!session?.user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  if (!rateLimit(`send-message:${getClientKey(req)}:${session.user.id}`, 30, 60_000)) {
-    return NextResponse.json({ error: "You're sending messages too fast, slow down." }, { status: 429 });
+
+  const rateLimitResult = await checkRateLimit(
+    `send-message:${getClientKey(req)}:${session.user.id}`,
+    30,
+    60_000
+  );
+
+  if (!rateLimitResult.allowed) {
+    if (rateLimitResult.reason === "STORE_UNAVAILABLE") {
+      return NextResponse.json(
+        { error: "Rate-limit service temporarily unavailable. Please try again." },
+        { status: 503 }
+      );
+    }
+
+    return NextResponse.json(
+      { error: "You're sending messages too fast, slow down." },
+      { status: 429 }
+    );
   }
+
 
   const { id } = await params;
   const userId = session.user.id as string;
