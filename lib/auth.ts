@@ -5,6 +5,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import type { UserRole } from "@/types";
 import { authConfig } from "@/auth.config";
+import { resolveTrustedClientIp } from "@/lib/rateLimit";
 
 const credentialsSchema = z.object({
   email: z.string().email(),
@@ -67,11 +68,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         try {
           const { headers } = await import("next/headers");
           const headerStore = await headers();
-          ipAddress =
-            headerStore.get("cf-connecting-ip") ||
-            headerStore.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-            headerStore.get("x-real-ip") ||
-            "Unknown";
+          ipAddress = resolveTrustedClientIp(headerStore) ?? "Unknown";
           userAgent = headerStore.get("user-agent") || "Unknown";
         } catch {
           // Headers not available in this context

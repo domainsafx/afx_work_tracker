@@ -212,7 +212,8 @@ function normalizeValidIp(raw: string | null | undefined): string | null {
 }
 
 /**
- * Resolves the trusted client IP address securely.
+ * Resolves a trusted, `isIP()`-validated client IP from request headers,
+ * or `null` if no trusted proxy/CDN header contains a valid IP.
  *
  * Security model:
  * - `cf-connecting-ip` is trusted ONLY when `TRUST_CLOUDFLARE="true"` or `CF_PAGES` is set
@@ -221,31 +222,40 @@ function normalizeValidIp(raw: string | null | undefined): string | null {
  * - When `TRUST_PROXY="true"` (Hostinger Nginx reverse proxy), prefers `x-real-ip`
  *   (set to `$remote_addr` by Nginx, non-spoofable by TCP clients), falling back to `x-forwarded-for`
  *   if `x-real-ip` is absent.
- * - Direct untrusted requests fall back safely to `127.0.0.1`.
  */
-export function getClientKey(req: Request): string {
+export function resolveTrustedClientIp(
+  headers: Pick<Headers, "get">
+): string | null {
   if (process.env.TRUST_CLOUDFLARE === "true" || Boolean(process.env.CF_PAGES)) {
-    const cfIp = normalizeValidIp(req.headers.get("cf-connecting-ip"));
+    const cfIp = normalizeValidIp(headers.get("cf-connecting-ip"));
     if (cfIp) return cfIp;
   }
 
   if (Boolean(process.env.VERCEL)) {
-    const firstVercel = req.headers.get("x-vercel-forwarded-for")?.split(",")[0];
+    const firstVercel = headers.get("x-vercel-forwarded-for")?.split(",")[0];
     const vercelIp = normalizeValidIp(firstVercel);
     if (vercelIp) return vercelIp;
   }
 
   if (process.env.TRUST_PROXY === "true") {
     // Prefer X-Real-IP (Nginx `proxy_set_header X-Real-IP $remote_addr;`) over client-prependable X-Forwarded-For
-    const realIp = normalizeValidIp(req.headers.get("x-real-ip"));
+    const realIp = normalizeValidIp(headers.get("x-real-ip"));
     if (realIp) return realIp;
 
-    const firstForwarded = req.headers.get("x-forwarded-for")?.split(",")[0];
+    const firstForwarded = headers.get("x-forwarded-for")?.split(",")[0];
     const forwardedIp = normalizeValidIp(firstForwarded);
     if (forwardedIp) return forwardedIp;
   }
 
-  return "127.0.0.1";
+  return null;
+}
+
+/**
+ * Resolves the trusted client IP address for rate limiting, falling back to
+ * `"127.0.0.1"` for direct untrusted requests.
+ */
+export function getClientKey(req: Request): string {
+  return resolveTrustedClientIp(req.headers) ?? "127.0.0.1";
 }
 
 export function _getRateLimitStats() {
