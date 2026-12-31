@@ -40,7 +40,7 @@ const WORKSPACE_NAV: NavItem[] = [
   { href: "/dashboard/deliveries", label: "Posting Schedule", icon: PackageCheck, roles: ["SUPER_ADMIN", "ADMIN", "EMPLOYEE"] },
   { href: "/dashboard/transfers", label: "Transfers", icon: ArrowRightLeft, roles: ["SUPER_ADMIN", "ADMIN", "EMPLOYEE"] },
   { href: "/dashboard/work-log", label: "Work Log", icon: ClipboardList, roles: ["SUPER_ADMIN", "ADMIN", "EMPLOYEE"] },
-  { href: "/dashboard/leave", label: "Leave Application", icon: CalendarDays, roles: ["SUPER_ADMIN", "ADMIN", "EMPLOYEE"] },
+  { href: "/dashboard/leave", label: "Leave", icon: CalendarDays, roles: ["SUPER_ADMIN", "ADMIN", "EMPLOYEE"] },
   // { href: "/dashboard/holidays", label: "Holidays", icon: PartyPopper, roles: ["SUPER_ADMIN", "ADMIN", "EMPLOYEE"] },
 ];
 
