@@ -1,12 +1,10 @@
 import { prisma } from "@/lib/prisma";
 import { isValidUuid, serializeUser, type TxClient } from "@/lib/prisma-helpers";
+import { parseDateKeyToCanonicalDate } from "@/lib/timezone";
 import type { UserRole } from "@/types";
 
 function startOfDay(input: Date | string) {
-  const date = new Date(input);
-  return new Date(
-    Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate())
-  );
+  return parseDateKeyToCanonicalDate(input);
 }
 
 function endOfDayExclusive(input: Date | string) {

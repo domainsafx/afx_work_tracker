@@ -32,6 +32,9 @@ export function useDecideLeaveRequest() {
       qc.invalidateQueries({ queryKey: ["leave"] });
       qc.invalidateQueries({ queryKey: ["users"] });
       qc.invalidateQueries({ queryKey: ["notifications"] });
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("worklog-calendar-invalidate"));
+      }
     },
   });
 }
@@ -53,6 +56,9 @@ export function useWithdrawLeaveRequest() {
       qc.invalidateQueries({ queryKey: ["leave"] });
       qc.invalidateQueries({ queryKey: ["users"] });
       qc.invalidateQueries({ queryKey: ["notifications"] });
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("worklog-calendar-invalidate"));
+      }
     },
   });
 }
