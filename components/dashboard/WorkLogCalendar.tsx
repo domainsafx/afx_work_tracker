@@ -20,6 +20,7 @@ import {
 
 import WorkLogForm from "@/components/forms/WorkLogForm";
 import { CorrectionRequestModal } from "@/components/work-log/CorrectionRequestModal";
+import { LeaveDetailsDialog } from "@/components/leave/LeaveDetailsDialog";
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
@@ -57,6 +58,7 @@ export default function WorkLogCalendar({
   const [month, setMonth] = useState(istNow.month);
 
   const [selectedDay, setSelectedDay] = useState<CalendarDay | null>(null);
+  const [selectedLeaveDay, setSelectedLeaveDay] = useState<CalendarDay | null>(null);
   const [correctionDate, setCorrectionDate] = useState<string | null>(null);
   const [mobileView, setMobileView] = useState<"agenda" | "grid">("agenda");
 
@@ -109,6 +111,10 @@ export default function WorkLogCalendar({
   }
 
   function handleDayAction(day: CalendarDay) {
+    if (day.leave) {
+      setSelectedLeaveDay(day);
+      return;
+    }
     if (readOnly) {
       if (day.log) setSelectedDay(day);
       return;
@@ -213,8 +219,8 @@ export default function WorkLogCalendar({
                 const autoLeave = isAutoLeave(day);
                 const isHoliday = Boolean(day.holiday);
                 const clickable = readOnly
-                  ? Boolean(day.log)
-                  : Boolean(day.isEditable || day.log || day.canRequestCorrection);
+                  ? Boolean(day.log || day.leave)
+                  : Boolean(day.isEditable || day.log || day.leave || day.canRequestCorrection);
 
                 return (
                   <div
@@ -286,16 +292,18 @@ export default function WorkLogCalendar({
                         className="h-9 text-xs shrink-0"
                         onClick={() => handleDayAction(day)}
                       >
-                        {day.isEditable
-                          ? day.log
-                            ? "Edit"
-                            : "Log Today"
-                          : day.log
-                            ? "View"
-                            : "Request Fix"}
+                        {isLeave
+                          ? "View Leave"
+                          : day.isEditable
+                            ? day.log
+                              ? "Edit"
+                              : "Log Today"
+                            : day.log
+                              ? "View"
+                              : "Request Fix"}
                       </Button>
                     ) : (
-                      (isLeave || !day.isEditable || day.isSunday) && (
+                      (!day.isEditable || day.isSunday) && (
                         <Lock className="h-3.5 w-3.5 text-muted-foreground/60 shrink-0 mr-1" />
                       )
                     )}
@@ -327,8 +335,8 @@ export default function WorkLogCalendar({
                     const autoLeave = isAutoLeave(day);
                     const isHoliday = Boolean(day.holiday);
                     const clickable = readOnly
-                      ? Boolean(day.log)
-                      : Boolean(day.isEditable || day.log || day.canRequestCorrection);
+                      ? Boolean(day.log || day.leave)
+                      : Boolean(day.isEditable || day.log || day.leave || day.canRequestCorrection);
 
                     return (
                       <button
@@ -341,7 +349,7 @@ export default function WorkLogCalendar({
                           day.isSunday
                             ? "cursor-not-allowed border-red-200 bg-red-50 text-red-500"
                             : isLeave
-                              ? "cursor-not-allowed border-amber-200 bg-amber-50 text-amber-700"
+                              ? "cursor-pointer border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100/80"
                               : isHoliday
                                 ? "cursor-not-allowed border-emerald-200 bg-emerald-50 text-emerald-700"
                                 : autoLeave
@@ -459,6 +467,14 @@ export default function WorkLogCalendar({
           }}
         />
       )}
+
+      {/* APPROVED LEAVE DETAILS DIALOG */}
+      <LeaveDetailsDialog
+        open={Boolean(selectedLeaveDay?.leave)}
+        onOpenChange={(open) => !open && setSelectedLeaveDay(null)}
+        selectedDate={selectedLeaveDay?.date ?? null}
+        leave={selectedLeaveDay?.leave ?? null}
+      />
     </div>
   );
 }
