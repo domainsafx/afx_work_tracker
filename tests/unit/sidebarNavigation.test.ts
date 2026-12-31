@@ -40,7 +40,7 @@ describe("Sidebar Leave Application Navigation", () => {
 
       expect(workLogIdx).toBeGreaterThan(-1);
       expect(leaveIdx).toBeGreaterThan(workLogIdx);
-      expect(html).toContain("Leave Application");
+      expect(html).toContain(">Leave<");
       expect(html).toContain('href="/dashboard"');
       expect(html).toContain('href="/dashboard/tasks"');
 
