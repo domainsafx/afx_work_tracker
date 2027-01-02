@@ -21,6 +21,7 @@ import {
   Camera,
   PackageCheck,
   ArrowRightLeft,
+  CalendarDays,
   LogOut,
   ShieldCheck,
 } from "lucide-react";
@@ -78,6 +79,12 @@ const MORE_WORKSPACE_NAV: NavItem[] = [
     href: "/dashboard/transfers",
     label: "Transfers",
     icon: ArrowRightLeft,
+    roles: ["SUPER_ADMIN", "ADMIN", "EMPLOYEE"],
+  },
+  {
+    href: "/dashboard/leave",
+    label: "Leave Application",
+    icon: CalendarDays,
     roles: ["SUPER_ADMIN", "ADMIN", "EMPLOYEE"],
   },
 ];
