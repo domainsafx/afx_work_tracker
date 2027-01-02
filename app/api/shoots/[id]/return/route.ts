@@ -26,6 +26,10 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   const parsed = returnShootLogSchema.safeParse(body);
   if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
 
-  const updated = await shootLogService.markReturned(id, parsed.data);
-  return NextResponse.json(updated);
+  try {
+    const updated = await shootLogService.markReturned(id, parsed.data);
+    return NextResponse.json(updated);
+  } catch (err: any) {
+    return NextResponse.json({ error: err.message ?? "Failed to mark equipment returned" }, { status: 400 });
+  }
 }

@@ -98,6 +98,7 @@ export const PERMISSIONS = {
   // now; Super Admin retains oversight (can view every log) via
   // getWorkLogVisibleRoles-style scoping, same as work logs.
   MANAGE_EQUIPMENT: ["SUPER_ADMIN", "ADMIN"],
+  MANAGE_DOP_CATEGORIES: ["SUPER_ADMIN", "ADMIN"],
 
   // Employee Login Activity Monitoring
   VIEW_LOGIN_ACTIVITY: ["SUPER_ADMIN", "ADMIN"],

@@ -247,6 +247,26 @@ export function useMonthlyWorkLogs(year: number, month: number, employeeId?: str
     fetchCalendar();
   }, [fetchCalendar]);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleInvalidate = () => {
+      fetchCalendar();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        fetchCalendar();
+      }
+    };
+    window.addEventListener("worklog-calendar-invalidate", handleInvalidate);
+    window.addEventListener("focus", handleInvalidate);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      window.removeEventListener("worklog-calendar-invalidate", handleInvalidate);
+      window.removeEventListener("focus", handleInvalidate);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [fetchCalendar]);
+
   return { data, loading, error, mutate: fetchCalendar };
 }
 

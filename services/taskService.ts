@@ -23,6 +23,26 @@ const taskFullInclude = {
   createdBy: {
     select: { id: true, name: true, email: true },
   },
+  shootLog: {
+    select: {
+      id: true,
+      shootTitle: true,
+      startAt: true,
+      endAt: true,
+      shootDateKey: true,
+      location: true,
+      cancelledAt: true,
+    },
+  },
+  shootAssignment: {
+    select: {
+      id: true,
+      roleNote: true,
+      dopCategory: {
+        select: { id: true, name: true, code: true },
+      },
+    },
+  },
   delaySubmission: true,
   pendingUpdate: true,
   timeline: {

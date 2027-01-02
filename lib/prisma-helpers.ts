@@ -137,6 +137,32 @@ export function serializeTask(task: any) {
     delaySubmission,
     pendingUpdate,
     timeline,
+    shootLogId: task.shootLogId ?? undefined,
+    shootAssignmentId: task.shootAssignmentId ?? undefined,
+    shootLog: task.shootLog
+      ? {
+          id: task.shootLog.id,
+          shootTitle: task.shootLog.shootTitle,
+          startAt: task.shootLog.startAt,
+          endAt: task.shootLog.endAt,
+          shootDateKey: task.shootLog.shootDateKey,
+          location: task.shootLog.location ?? undefined,
+          cancelledAt: task.shootLog.cancelledAt ?? undefined,
+        }
+      : undefined,
+    shootAssignment: task.shootAssignment
+      ? {
+          id: task.shootAssignment.id,
+          roleNote: task.shootAssignment.roleNote ?? undefined,
+          dopCategory: task.shootAssignment.dopCategory
+            ? {
+                id: task.shootAssignment.dopCategory.id,
+                name: task.shootAssignment.dopCategory.name,
+                code: task.shootAssignment.dopCategory.code,
+              }
+            : undefined,
+        }
+      : undefined,
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
   };

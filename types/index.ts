@@ -159,6 +159,26 @@ export interface ITask {
   estimatedCompletionDate?: string;
   lastUpdatedBy?: string;
   lastUpdatedAt?: string;
+  shootLogId?: string;
+  shootAssignmentId?: string;
+  shootLog?: {
+    id: string;
+    shootTitle: string;
+    startAt: string;
+    endAt: string;
+    shootDateKey: string;
+    location?: string;
+    cancelledAt?: string;
+  };
+  shootAssignment?: {
+    id: string;
+    roleNote?: string;
+    dopCategory?: {
+      id: string;
+      name: string;
+      code: string;
+    };
+  };
   createdAt: string;
   updatedAt: string;
 }
@@ -384,8 +404,10 @@ export interface IEquipment {
   code?: string;
   notes?: string;
   totalQuantity: number;
-  /** Computed server-side (totalQuantity minus what's currently checked out); not persisted. */
+  /** Computed server-side for the requested booking window (usable stock minus peak overlap); not persisted. */
   availableQuantity?: number;
+  usableQuantity?: number;
+  damagedOrMissingQuantity?: number;
   isActive: boolean;
   createdBy: string;
   createdByName: string;
@@ -398,6 +420,8 @@ export interface IShootLogItem {
   equipmentName: string;
   category: EquipmentCategory;
   quantity: number;
+  returnedQuantity?: number;
+  missingQuantity?: number;
   takeNote?: string;
   returnCondition?: "OK" | "DAMAGED" | "MISSING";
   returnNote?: string;
@@ -408,19 +432,53 @@ export interface IShootLogItem {
  * (once they're back) the corresponding return details — the digital
  * version of the DOP's equipment sign-out sheet.
  */
+export interface IDopCategory {
+  _id: string;
+  id: string;
+  name: string;
+  code: string;
+  description?: string;
+  isActive: boolean;
+  userCount?: number;
+  assignmentCount?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface IShootAssignment {
+  _id: string;
+  id: string;
+  userId: string;
+  userName?: string;
+  userEmail?: string;
+  dopCategoryId: string;
+  dopCategoryName?: string;
+  dopCategoryCode?: string;
+  roleNote?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface IShootLog {
   _id: string;
   shootTitle: string;
   shootDate: string;
+  startAt?: string;
+  endAt?: string;
+  shootDateKey?: string;
   location?: string;
   takenBy: string;
   takenByName: string;
   takenByRole: UserRole;
   items: IShootLogItem[];
+  assignments?: IShootAssignment[];
   status: "OUT" | "RETURNED";
+  isUnreturned?: boolean;
   checkedOutAt: string;
   returnedAt?: string;
   returnNote?: string;
+  cancelledAt?: string;
+  cancelReason?: string;
   createdAt: string;
   updatedAt: string;
 }
