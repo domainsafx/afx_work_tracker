@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { Button } from "../ui/button";
-import { Pencil, Trash2 } from "lucide-react";
+import { Clapperboard, Pencil, Trash2 } from "lucide-react";
 import { useSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "@/components/ui/table";
@@ -137,6 +137,22 @@ export function TaskTable({
                     {task.department}
                     {showEmployee && task.assignedTo?.name && ` · ${task.assignedTo.name}`}
                   </div>
+                  {task.shootLog && (
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-primary">
+                      <span className="inline-flex items-center gap-1 font-medium">
+                        <Clapperboard className="h-3 w-3" />
+                        {task.shootLog.shootTitle}
+                      </span>
+                      {task.shootAssignment?.dopCategory && (
+                        <Badge variant="outline" className="text-[10px] px-1.5 py-0">
+                          {task.shootAssignment.dopCategory.name}
+                        </Badge>
+                      )}
+                      {task.shootLog.location && (
+                        <span className="text-muted-foreground">· {task.shootLog.location}</span>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <div className="flex flex-col items-end gap-1 shrink-0">
                   <Badge variant={PRIORITY_TONE[task.priority]} className="text-[10px] px-1.5 py-0">
@@ -272,6 +288,22 @@ export function TaskTable({
                   {task.title}
                 </Link>
                 {!compact && <div className="text-xs text-muted-foreground">{task.department}</div>}
+                {task.shootLog && (
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-primary">
+                    <span className="inline-flex items-center gap-1 font-medium">
+                      <Clapperboard className="h-3 w-3" />
+                      {task.shootLog.shootTitle}
+                    </span>
+                    {task.shootAssignment?.dopCategory && (
+                      <Badge variant="outline" className="text-[10px] px-1.5 py-0">
+                        {task.shootAssignment.dopCategory.name} ({task.shootAssignment.dopCategory.code})
+                      </Badge>
+                    )}
+                    {task.shootLog.location && (
+                      <span className="text-muted-foreground">· {task.shootLog.location}</span>
+                    )}
+                  </div>
+                )}
               </TableCell>
               {showEmployee && (
                 <TableCell>

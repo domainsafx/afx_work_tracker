@@ -29,7 +29,10 @@ const { mockPrisma, state } = vi.hoisted(() => {
       }
       return [];
     }),
-    shootLogItem: { groupBy: vi.fn(async () => []) },
+    shootLogItem: {
+      groupBy: vi.fn(async () => []),
+      findMany: vi.fn(async () => []),
+    },
     shootLog: {
       create: vi.fn(async () => {
         if (testState.expireDuringCreate) testState.lockValidAtCommit = false;

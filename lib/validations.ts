@@ -235,22 +235,94 @@ export const updateEquipmentSchema = z.object({
   isActive: z.boolean().optional(),
 });
 
+export const createDopCategorySchema = z.object({
+  name: z.string().trim().min(2, "Category name is required").max(80),
+  code: z
+    .string()
+    .trim()
+    .transform((v) => v.toUpperCase())
+    .pipe(
+      z
+        .string()
+        .regex(/^[A-Z0-9_]{2,32}$/, "Code must be 2–32 uppercase letters, digits, or underscores")
+    ),
+  description: z.string().trim().max(500).optional().or(z.literal("")),
+  isActive: z.boolean().default(true),
+});
+
+export const updateDopCategorySchema = z.object({
+  name: z.string().trim().min(2, "Category name is required").max(80).optional(),
+  code: z
+    .string()
+    .trim()
+    .transform((v) => v.toUpperCase())
+    .pipe(
+      z
+        .string()
+        .regex(/^[A-Z0-9_]{2,32}$/, "Code must be 2–32 uppercase letters, digits, or underscores")
+    )
+    .optional(),
+  description: z.string().trim().max(500).optional().or(z.literal("")),
+  isActive: z.boolean().optional(),
+});
+
 export const shootLogItemInputSchema = z.object({
   equipmentId: z.string().min(1),
   quantity: z.number().int().min(1).default(1),
   takeNote: z.string().optional().or(z.literal("")),
 });
 
+export const shootAssignmentInputSchema = z.object({
+  userId: z.string().uuid("Invalid employee ID"),
+  dopCategoryId: z.string().uuid("Invalid DOP category ID"),
+  roleNote: z.string().trim().max(300).optional().or(z.literal("")),
+});
+
 export const createShootLogSchema = z.object({
   shootTitle: z.string().min(2, "Shoot title is required"),
   shootDate: z.string().min(1, "Shoot date is required"),
+  endDate: z.string().optional().or(z.literal("")),
+  startAt: z.string().optional().or(z.literal("")),
+  endAt: z.string().optional().or(z.literal("")),
   location: z.string().optional().or(z.literal("")),
   items: z.array(shootLogItemInputSchema).min(1, "Select at least one piece of equipment"),
+  assignments: z.array(shootAssignmentInputSchema).optional(),
+});
+
+export const updateShootLogSchema = z.object({
+  shootTitle: z.string().min(2, "Shoot title is required").optional(),
+  shootDate: z.string().min(1).optional(),
+  endDate: z.string().optional().or(z.literal("")),
+  startAt: z.string().optional().or(z.literal("")),
+  endAt: z.string().optional().or(z.literal("")),
+  location: z.string().optional().or(z.literal("")),
+  assignments: z.array(shootAssignmentInputSchema).optional(),
+  cancel: z.boolean().optional(),
+  cancelReason: z.string().trim().max(500).optional().or(z.literal("")),
+});
+
+export const userDopCategoriesUpdateSchema = z.object({
+  categoryIds: z.array(z.string().uuid("Invalid DOP category ID")).max(50),
+});
+
+export const addUserDopCategorySchema = z.object({
+  dopCategoryId: z.string().uuid("Invalid DOP category ID"),
+});
+
+export const eligibleCrewQuerySchema = z.object({
+  startDate: z.string().optional(),
+  endDate: z.string().optional(),
+  startAt: z.string().optional(),
+  endAt: z.string().optional(),
+  dopCategoryId: z.string().optional(),
+  dopCategoryIds: z.string().optional(),
+  excludeShootId: z.string().optional(),
 });
 
 export const shootReturnItemSchema = z.object({
   equipmentId: z.string().min(1),
   returnCondition: z.enum(["OK", "DAMAGED", "MISSING"]).default("OK"),
+  returnedQuantity: z.number().int().min(0).optional(),
   returnNote: z.string().optional().or(z.literal("")),
 });
 
@@ -395,6 +467,15 @@ export const workLogCalendarQuerySchema = z.object({
 export const shootCalendarQuerySchema = z.object({
   year: z.coerce.number().int().min(2000).max(2100),
   month: z.coerce.number().int().min(1).max(12),
+});
+
+export const equipmentAvailabilityQuerySchema = z.object({
+  all: z.string().optional(),
+  startDate: z.string().optional(),
+  endDate: z.string().optional(),
+  startAt: z.string().optional(),
+  endAt: z.string().optional(),
+  excludeShootId: z.string().optional(),
 });
 
 export const createMeetingSchema = z

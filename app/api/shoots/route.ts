@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
-import { shootLogService } from "@/services/shootLogService";
+import {
+  ShootConflictError,
+  ShootValidationError,
+  shootLogService,
+} from "@/services/shootLogService";
 import { createShootLogSchema } from "@/lib/validations";
 import { can, getWorkLogVisibleRoles } from "@/utils/permissions";
 
@@ -19,6 +23,11 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     const items = await shootLogService.listTeam(role);
+    return NextResponse.json({ items });
+  }
+
+  if (scope === "unreturned") {
+    const items = await shootLogService.listUnreturned(role, userId);
     return NextResponse.json({ items });
   }
 
@@ -47,6 +56,12 @@ export async function POST(req: NextRequest) {
     });
     return NextResponse.json(log, { status: 201 });
   } catch (err: any) {
+    if (err instanceof ShootConflictError) {
+      return NextResponse.json({ error: err.message }, { status: 409 });
+    }
+    if (err instanceof ShootValidationError) {
+      return NextResponse.json({ error: err.message }, { status: 400 });
+    }
     return NextResponse.json({ error: err.message ?? "Failed to create shoot log" }, { status: 400 });
   }
 }

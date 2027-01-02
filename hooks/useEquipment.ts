@@ -12,6 +12,34 @@ export function useEquipmentCatalog(all = false) {
   });
 }
 
+export function useEquipmentAvailability(params: {
+  startDate?: string;
+  endDate?: string;
+  startAt?: string;
+  endAt?: string;
+  excludeShootId?: string;
+}) {
+  const qs = new URLSearchParams();
+  if (params.startAt && params.endAt) {
+    qs.set("startAt", params.startAt);
+    qs.set("endAt", params.endAt);
+  } else if (params.startDate) {
+    qs.set("startDate", params.startDate);
+    if (params.endDate) qs.set("endDate", params.endDate);
+  }
+  if (params.excludeShootId) {
+    qs.set("excludeShootId", params.excludeShootId);
+  }
+  const queryStr = qs.toString();
+  return useQuery({
+    queryKey: ["equipment", "availability", queryStr],
+    queryFn: () =>
+      apiClient.get<{ items: IEquipment[] }>(
+        `/api/equipment${queryStr ? `?${queryStr}` : ""}`
+      ),
+  });
+}
+
 export function useCreateEquipment() {
   const qc = useQueryClient();
   return useMutation({

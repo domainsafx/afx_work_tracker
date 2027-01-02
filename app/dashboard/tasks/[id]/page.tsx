@@ -20,6 +20,7 @@ import { formatDate, formatDateTime, isOverdue } from "@/lib/utils";
 import { can } from "@/utils/permissions";
 import { toast } from "sonner";
 
+import { Clapperboard, MapPin } from "lucide-react";
 import { BackButton } from "@/components/common/BackButton";
 
 export default function TaskDetailPage({ params }: { params: Promise<{ id: string }> }) {
@@ -86,6 +87,38 @@ export default function TaskDetailPage({ params }: { params: Promise<{ id: strin
         </CardHeader>
         <CardContent className="space-y-4">
           <p className="text-sm text-muted-foreground">Description : {task.description}</p>
+
+          {task.shootLog && (
+            <div className="rounded-xl border border-primary/25 bg-primary/5 p-3.5 text-sm space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-primary">
+                  <Clapperboard className="h-4 w-4" />
+                  Shoot: {task.shootLog.shootTitle}
+                </span>
+                {task.shootAssignment?.dopCategory && (
+                  <Badge variant="outline">
+                    {task.shootAssignment.dopCategory.name} ({task.shootAssignment.dopCategory.code})
+                  </Badge>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                <span>
+                  Schedule: {formatDateTime(task.shootLog.startAt)} – {formatDateTime(task.shootLog.endAt)} (IST)
+                </span>
+                {task.shootLog.location && (
+                  <span className="inline-flex items-center gap-1">
+                    <MapPin className="h-3.5 w-3.5" />
+                    {task.shootLog.location}
+                  </span>
+                )}
+              </div>
+              {task.shootAssignment?.roleNote && (
+                <p className="text-xs text-muted-foreground">
+                  Role note: {task.shootAssignment.roleNote}
+                </p>
+              )}
+            </div>
+          )}
 
           <div className="grid grid-cols-2 gap-3 sm:gap-4 text-sm md:grid-cols-4 border-y border-border/60 py-3">
             <div>

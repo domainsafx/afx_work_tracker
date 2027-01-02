@@ -317,6 +317,8 @@ model User {
   actedAttendanceAudits      AttendanceAuditLog[]       @relation("AttendanceAuditActor")
   workLogCorrectionRequests  WorkLogCorrectionRequest[] @relation("CorrectionEmployee")
   reviewedCorrections        WorkLogCorrectionRequest[] @relation("CorrectionReviewedBy")
+  dopCategories              UserDopCategory[]          @relation("UserDopCategories")
+  shootAssignments           ShootAssignment[]          @relation("UserShootAssignments")
 
   @@index([role])
   @@index([department])
@@ -501,11 +503,46 @@ model Equipment {
   @@map("equipment")
 }
 
-/// Shoot equipment reservation log
+/// Admin-managed DOP specialization categories
+model DopCategory {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String
+  code        String   @unique
+  description String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  userDopCategories UserDopCategory[]
+  shootAssignments  ShootAssignment[]
+
+  @@index([isActive])
+  @@map("dop_categories")
+}
+
+/// Relational join mapping users to admin-managed DOP categories
+model UserDopCategory {
+  id            String      @id @default(uuid()) @db.Uuid
+  userId        String      @db.Uuid
+  user          User        @relation("UserDopCategories", fields: [userId], references: [id], onDelete: Cascade)
+  dopCategoryId String      @db.Uuid
+  dopCategory   DopCategory @relation(fields: [dopCategoryId], references: [id], onDelete: Restrict)
+  createdAt     DateTime    @default(now())
+
+  @@unique([userId, dopCategoryId])
+  @@index([userId])
+  @@index([dopCategoryId])
+  @@map("user_dop_categories")
+}
+
+/// Shoot equipment reservation and booking log
 model ShootLog {
   id           String         @id @default(uuid()) @db.Uuid
   shootTitle   String
   shootDate    DateTime
+  startAt      DateTime
+  endAt        DateTime
+  shootDateKey String
   location     String?
   takenById    String         @db.Uuid
   takenBy      User           @relation("ShootLogTakenBy", fields: [takenById], references: [id])
@@ -515,65 +552,98 @@ model ShootLog {
   checkedOutAt DateTime       @default(now())
   returnedAt   DateTime?
   returnNote   String?
+  cancelledAt  DateTime?
+  cancelReason String?
   createdAt    DateTime       @default(now())
   updatedAt    DateTime       @updatedAt
 
-  items ShootLogItem[]
+  items       ShootLogItem[]
+  assignments ShootAssignment[]
+  tasks       Task[]
 
   @@index([takenById])
   @@index([status])
+  @@index([startAt, endAt])
+  @@index([shootDateKey])
+  @@index([cancelledAt])
   @@map("shoot_logs")
 }
 
 /// Normalized shoot equipment item checkout
 model ShootLogItem {
-  id              String            @id @default(uuid()) @db.Uuid
-  shootLogId      String            @db.Uuid
-  shootLog        ShootLog          @relation(fields: [shootLogId], references: [id], onDelete: Cascade)
-  equipmentId     String            @db.Uuid
-  equipment       Equipment         @relation(fields: [equipmentId], references: [id], onDelete: Restrict)
-  equipmentName   String
-  category        EquipmentCategory @default(OTHER)
-  quantity        Int               @default(1)
-  takeNote        String?
-  returnCondition ReturnCondition?
-  returnNote      String?
-  createdAt       DateTime          @default(now())
+  id               String            @id @default(uuid()) @db.Uuid
+  shootLogId       String            @db.Uuid
+  shootLog         ShootLog          @relation(fields: [shootLogId], references: [id], onDelete: Cascade)
+  equipmentId      String            @db.Uuid
+  equipment        Equipment         @relation(fields: [equipmentId], references: [id], onDelete: Restrict)
+  equipmentName    String
+  category         EquipmentCategory @default(OTHER)
+  quantity         Int               @default(1)
+  returnedQuantity Int?
+  takeNote         String?
+  returnCondition  ReturnCondition?
+  returnNote       String?
+  createdAt        DateTime          @default(now())
 
   @@index([shootLogId])
   @@index([equipmentId])
   @@map("shoot_log_items")
 }
 
+/// Per-member DOP assignment for a scheduled shoot
+model ShootAssignment {
+  id            String      @id @default(uuid()) @db.Uuid
+  shootLogId    String      @db.Uuid
+  shootLog      ShootLog    @relation(fields: [shootLogId], references: [id], onDelete: Cascade)
+  userId        String      @db.Uuid
+  user          User        @relation("UserShootAssignments", fields: [userId], references: [id], onDelete: Restrict)
+  dopCategoryId String      @db.Uuid
+  dopCategory   DopCategory @relation(fields: [dopCategoryId], references: [id], onDelete: Restrict)
+  roleNote      String?
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  task Task?
+
+  @@unique([shootLogId, userId])
+  @@index([userId])
+  @@index([dopCategoryId])
+  @@map("shoot_assignments")
+}
+
 /// Core production task management
 model Task {
-  id                      String       @id @default(uuid()) @db.Uuid
+  id                      String           @id @default(uuid()) @db.Uuid
   title                   String
   description             String
-  priority                TaskPriority @default(MEDIUM)
+  priority                TaskPriority     @default(MEDIUM)
   department              String
-  assignedToId            String       @db.Uuid
-  assignedTo              User         @relation("TaskAssignedTo", fields: [assignedToId], references: [id])
-  createdById             String       @db.Uuid
-  createdBy               User         @relation("TaskCreatedBy", fields: [createdById], references: [id])
+  assignedToId            String           @db.Uuid
+  assignedTo              User             @relation("TaskAssignedTo", fields: [assignedToId], references: [id])
+  createdById             String           @db.Uuid
+  createdBy               User             @relation("TaskCreatedBy", fields: [createdById], references: [id])
+  shootLogId              String?          @db.Uuid
+  shootLog                ShootLog?        @relation(fields: [shootLogId], references: [id], onDelete: SetNull)
+  shootAssignmentId       String?          @unique @db.Uuid
+  shootAssignment         ShootAssignment? @relation(fields: [shootAssignmentId], references: [id], onDelete: SetNull)
   startDate               DateTime
   deadline                DateTime
   estimatedHours          Float?
-  status                  TaskStatus   @default(PENDING)
-  stage                   TaskStage    @default(CHECKLIST)
-  completionPercent       Float        @default(0)
+  status                  TaskStatus       @default(PENDING)
+  stage                   TaskStage        @default(CHECKLIST)
+  completionPercent       Float            @default(0)
   remarks                 String?
   currentIssue            String?
   stageLink               String?
-  stageLinks              String[]     @default([])
+  stageLinks              String[]         @default([])
   stageNote               String?
-  timeSpentMinutes        Int          @default(0)
+  timeSpentMinutes        Int              @default(0)
   estimatedCompletionDate DateTime?
-  lastUpdatedById         String?      @db.Uuid
-  lastUpdatedBy           User?        @relation("TaskLastUpdatedBy", fields: [lastUpdatedById], references: [id])
+  lastUpdatedById         String?          @db.Uuid
+  lastUpdatedBy           User?            @relation("TaskLastUpdatedBy", fields: [lastUpdatedById], references: [id])
   lastUpdatedAt           DateTime?
-  createdAt               DateTime     @default(now())
-  updatedAt               DateTime     @updatedAt
+  createdAt               DateTime         @default(now())
+  updatedAt               DateTime         @updatedAt
 
   // Normalized child relations
   delaySubmission             TaskDelaySubmission?
@@ -588,6 +658,7 @@ model Task {
   notifications               Notification[]
 
   @@index([assignedToId])
+  @@index([shootLogId])
   @@index([status])
   @@index([stage])
   @@index([deadline])
